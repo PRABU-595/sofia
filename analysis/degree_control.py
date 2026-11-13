@@ -26,7 +26,10 @@ class DegreeControlAnalysis:
             if len(group) > 2:
                 x = group['influential_exclusion_score'].values
                 y = group['sofia_index'].values
-                slope, _, r_val, p_val, _ = stats.linregress(x, y)
+                if np.std(x) > 0 and np.std(y) > 0:
+                    slope, _, r_val, p_val, _ = stats.linregress(x, y)
+                else:
+                    slope, r_val, p_val = 0.0, 0.0, np.nan
                 
                 results.append({
                     'degree_stratum': quintile,

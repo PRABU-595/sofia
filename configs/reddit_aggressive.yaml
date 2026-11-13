@@ -2,6 +2,8 @@ model:
   epochs: 100
   dropout: 0.5
   lr: 0.01
+  full_fanout: [500, 500]
+  full_batch_size: 16
 sampling:
   fanout: [5, 5]
   batch_size: 512
@@ -9,6 +11,7 @@ explainer:
   epochs: 100
   type: "saliency"
   top_k: 10
+  fanout: [500, 500]
 metrics:
   noise_floor_runs: 5
 experiment:

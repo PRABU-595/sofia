@@ -54,16 +54,24 @@ class ExclusionTracker:
         
     def get_influential_exclusion_score(self, node_id: int, top_k_explanation: set) -> float:
         if len(top_k_explanation) == 0 or self.target_appearances[node_id] == 0:
-            return 0.0
-            
+            return float('nan')
+
+        eligible_neighbors = (
+            [u for u in top_k_explanation if u in self.full_adj[node_id]]
+            if self.full_adj is not None
+            else list(top_k_explanation)
+        )
+        if len(eligible_neighbors) == 0:
+            return float('nan')
+
         total_exclusion = 0.0
         apps = float(self.target_appearances[node_id])
-        for u in top_k_explanation:
+        for u in eligible_neighbors:
             sampled_count = self.neighbor_sampled_count[node_id].get(u, 0)
             exclusion = 1.0 - (sampled_count / apps)
             total_exclusion += exclusion
-            
-        return total_exclusion / len(top_k_explanation)
+
+        return total_exclusion / len(eligible_neighbors)
         
     def get_dataframe(self, explanation_bundle, degree_per_node, homophily_per_node):
         exclusion_rates = self.compute_exclusion_rate().numpy()

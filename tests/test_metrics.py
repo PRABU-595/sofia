@@ -4,6 +4,7 @@ from metrics.agreement import compute_jaccard, compute_agreement
 from metrics.instability_index import InstabilityIndex
 
 def test_jaccard():
+    import math
     set1 = {1, 2, 3}
     set2 = {1, 2, 3}
     assert compute_jaccard(set1, set2) == 1.0
@@ -13,6 +14,8 @@ def test_jaccard():
     
     set4 = {3, 4, 5}
     assert compute_jaccard(set1, set4) == 0.2 # 1 / 5
+
+    assert math.isnan(compute_jaccard(set(), set()))
 
 def test_compute_agreement():
     E1 = {

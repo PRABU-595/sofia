@@ -5,6 +5,7 @@ model:
   lr: 0.01
   epochs: 200
   seed: 42
+  full_fanout: [-1, -1]
 sampling:
   fanout: [10, 10]
   batch_size: 512

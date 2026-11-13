@@ -9,5 +9,6 @@ seaborn
 pyyaml
 tqdm
 scikit-learn
+statsmodels
 pytest
 networkx

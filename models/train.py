@@ -2,16 +2,52 @@ import torch
 import torch.nn.functional as F
 from torch_geometric.loader import NeighborLoader
 from tqdm import tqdm
-from typing import Optional
+from typing import List, Optional, Tuple
 
-def train_full(model, data, optimizer, epochs=200):
+
+def _is_full_neighborhood(num_neighbors: Optional[List[int]]) -> bool:
+    return num_neighbors is None or all(n == -1 for n in num_neighbors)
+
+
+def train_full(
+    model: torch.nn.Module,
+    data,
+    optimizer: torch.optim.Optimizer,
+    epochs: int = 200,
+    num_layers: int = 2,
+    batch_size: int = 512,
+    full_fanout: Optional[List[int]] = None,
+):
+    """
+    Train the full-neighborhood control model.
+    If full_fanout is all -1, runs exact full-batch on GPU (falling back to NeighborLoader on OOM).
+    If full_fanout is a capped fanout (e.g. [500, 500] on Reddit), uses NeighborLoader with that cap.
+    """
+    if full_fanout is None:
+        full_fanout = [-1] * num_layers
+
     model.train()
+    if _is_full_neighborhood(full_fanout):
+        try:
+            pbar = tqdm(range(epochs), desc="GNNFull (Full-Batch)", leave=False)
+            for _ in pbar:
+                optimizer.zero_grad()
+                out = model(data.x, data.edge_index)
+                loss = F.cross_entropy(out[data.train_mask], data.y[data.train_mask])
+                loss.backward()
+                optimizer.step()
+            return model
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            print("Full-batch OOM; falling back to NeighborLoader...")
+
     loader = NeighborLoader(
         data,
-        num_neighbors=[25, 10],  # Standard GraphSAGE full baseline
-        batch_size=512,
+        num_neighbors=full_fanout,
+        batch_size=batch_size,
         input_nodes=data.train_mask,
-        shuffle=True, num_workers=0
+        shuffle=True,
+        num_workers=0,
     )
     device = next(model.parameters()).device
     for epoch in range(epochs):
@@ -26,14 +62,25 @@ def train_full(model, data, optimizer, epochs=200):
             optimizer.step()
     return model
 
-def train_sampled(model, data, optimizer, fanout=[10, 10], batch_size=512, epochs=200, exclusion_tracker=None):
+
+def train_sampled(
+    model: torch.nn.Module,
+    data,
+    optimizer: torch.optim.Optimizer,
+    fanout: List[int] = [10, 10],
+    batch_size: int = 512,
+    epochs: int = 200,
+    exclusion_tracker=None,
+):
+    """Train the neighbor-sampled model with the configured fan-out per layer."""
     model.train()
     loader = NeighborLoader(
         data,
         num_neighbors=fanout,
         batch_size=batch_size,
         input_nodes=data.train_mask,
-        shuffle=True, num_workers=0
+        shuffle=True,
+        num_workers=0,
     )
     device = next(model.parameters()).device
     for epoch in range(epochs):
@@ -50,14 +97,36 @@ def train_sampled(model, data, optimizer, fanout=[10, 10], batch_size=512, epoch
             optimizer.step()
     return model
 
-def evaluate(model, data, mask):
+
+def evaluate(
+    model: torch.nn.Module,
+    data,
+    mask,
+    num_neighbors: Optional[List[int]] = None,
+    batch_size: int = 512,
+) -> float:
+    """Evaluate model accuracy on the given mask using the model's own inference fan-out."""
     model.eval()
+    if _is_full_neighborhood(num_neighbors):
+        try:
+            with torch.no_grad():
+                out = model(data.x, data.edge_index)
+                pred = out[mask].argmax(dim=1)
+                correct = int((pred == data.y[mask]).sum())
+                total = int(mask.sum())
+                return correct / total if total > 0 else 0.0
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+
+    if num_neighbors is None:
+        num_neighbors = [-1, -1]
     loader = NeighborLoader(
         data,
-        num_neighbors=[25, 10],
-        batch_size=512,
+        num_neighbors=num_neighbors,
+        batch_size=batch_size,
         input_nodes=mask,
-        shuffle=False
+        shuffle=False,
+        num_workers=0,
     )
     correct = 0
     total = 0
@@ -69,4 +138,61 @@ def evaluate(model, data, mask):
             pred = out[:batch.batch_size].argmax(dim=1)
             correct += int((pred == batch.y[:batch.batch_size]).sum())
             total += batch.batch_size
-    return correct / total if total > 0 else 0
+    return correct / total if total > 0 else 0.0
+
+
+def _compute_margin(logits: torch.Tensor) -> torch.Tensor:
+    probs = F.softmax(logits, dim=-1)
+    if probs.shape[-1] < 2:
+        return torch.ones(probs.shape[0], device=probs.device)
+    top2 = torch.topk(probs, k=2, dim=-1).values
+    return top2[:, 0] - top2[:, 1]
+
+
+def get_predictions_and_margins(
+    model: torch.nn.Module,
+    data,
+    num_neighbors: List[int],
+    batch_size: int = 512,
+    desc: str = "Getting Predictions",
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Compute node-level predictions and top1-top2 softmax confidence margins."""
+    model.eval()
+    if _is_full_neighborhood(num_neighbors):
+        try:
+            with torch.no_grad():
+                out = model(data.x, data.edge_index)
+                return out.argmax(dim=1), _compute_margin(out)
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+
+    device = next(model.parameters()).device
+    preds = torch.zeros(data.num_nodes, dtype=torch.long, device=device)
+    margins = torch.zeros(data.num_nodes, dtype=torch.float, device=device)
+    loader = NeighborLoader(
+        data,
+        num_neighbors=num_neighbors,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=0,
+    )
+    with torch.no_grad():
+        for batch in tqdm(loader, desc=desc, leave=False):
+            batch = batch.to(device)
+            out = model(batch.x, batch.edge_index)
+            bs = batch.batch_size
+            n_ids = batch.n_id[:bs]
+            preds[n_ids] = out[:bs].argmax(dim=1)
+            margins[n_ids] = _compute_margin(out[:bs])
+    return preds, margins
+
+
+def get_predictions(
+    model: torch.nn.Module,
+    data,
+    num_neighbors: List[int],
+    batch_size: int = 512,
+    desc: str = "Getting Predictions",
+) -> torch.Tensor:
+    preds, _ = get_predictions_and_margins(model, data, num_neighbors, batch_size=batch_size, desc=desc)
+    return preds
