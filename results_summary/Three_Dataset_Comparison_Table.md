@@ -1,6 +1,5 @@
 # SOFIA Experimental Results Summary: Three-Dataset Comparison
-**Manuscript:** *SOFIA: Quantifying Sampling-Induced Explanation Instability in Graph Neural Networks*  
-**Submission ID:** `dd5571a4-58cd-45d4-bbf0-17059862ef5e` (Scientific Reports)
+**Manuscript:** *SOFIA: Quantifying Sampling-Induced Explanation Instability in Graph Neural Networks*
 
 | Dataset | Graph Domain | Homophily | Avg Degree | Excl. Rate (%) | Infl. Excl. Score (%) | Noise Floor (Same Jaccard) | Cross Jaccard | Instability Gap | SOFIA-Index | Beta Exclusion | p-value | Partial R² | Verdict |
 |:---|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---|

@@ -355,11 +355,19 @@ def main():
         eps = 1e-6
         df_sofia['overlap3_cross'] = df_sofia['node_id'].astype(int).map(final_cross_o3)
         df_sofia['overlap3_same'] = df_sofia['node_id'].astype(int).map(same_o3)
-        df_sofia['sofia_k3'] = (df_sofia['overlap3_same'] - df_sofia['overlap3_cross']) / (df_sofia['overlap3_same'] + eps)
+        df_sofia['sofia_k3'] = np.where(
+            df_sofia['overlap3_same'] >= 0.10,
+            (df_sofia['overlap3_same'] - df_sofia['overlap3_cross']) / (df_sofia['overlap3_same'] + eps),
+            np.nan,
+        )
 
         df_sofia['overlap5_cross'] = df_sofia['node_id'].astype(int).map(final_cross_o5)
         df_sofia['overlap5_same'] = df_sofia['node_id'].astype(int).map(same_o5)
-        df_sofia['sofia_k5'] = (df_sofia['overlap5_same'] - df_sofia['overlap5_cross']) / (df_sofia['overlap5_same'] + eps)
+        df_sofia['sofia_k5'] = np.where(
+            df_sofia['overlap5_same'] >= 0.10,
+            (df_sofia['overlap5_same'] - df_sofia['overlap5_cross']) / (df_sofia['overlap5_same'] + eps),
+            np.nan,
+        )
 
         df_sofia['spearman_cross'] = df_sofia['node_id'].astype(int).map(final_cross_sp)
         df_sofia['spearman_same'] = df_sofia['node_id'].astype(int).map(same_sp)
