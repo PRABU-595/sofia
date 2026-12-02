@@ -28,18 +28,12 @@ class ExclusionCorrelationAnalysis:
         """Compute Cliff's delta effect size P(x > y) - P(x < y)."""
         if len(x) == 0 or len(y) == 0:
             return np.nan
-        # Vectorized via broadcasting when moderate size, chunked if huge
         diff = x[:, None] - y[None, :]
         return float((np.sum(diff > 0) - np.sum(diff < 0)) / (len(x) * len(y)))
 
     def _degree_matched_subpopulation_test(self, clean_df: pd.DataFrame) -> dict:
-        """
-        Compare SOFIA-Index between high vs low influential-exclusion nodes
-        matched within degree strata (top vs bottom tercile per stratum).
-        """
         strata = self._assign_degree_strata(clean_df['degree'], self.n_degree_strata)
-        high_vals = []
-        low_vals = []
+        high_vals, low_vals = [], []
 
         for s in strata.unique():
             sub = clean_df[strata == s]
@@ -60,14 +54,10 @@ class ExclusionCorrelationAnalysis:
 
         if not high_vals or not low_vals:
             return {
-                'subpop_n_high': 0,
-                'subpop_n_low': 0,
-                'subpop_median_high': np.nan,
-                'subpop_median_low': np.nan,
-                'subpop_median_diff': np.nan,
-                'subpop_mean_diff': np.nan,
-                'subpop_cliffs_delta': np.nan,
-                'subpop_mannwhitney_p': np.nan,
+                'subpop_n_high': 0, 'subpop_n_low': 0,
+                'subpop_median_high': np.nan, 'subpop_median_low': np.nan,
+                'subpop_median_diff': np.nan, 'subpop_mean_diff': np.nan,
+                'subpop_cliffs_delta': np.nan, 'subpop_mannwhitney_p': np.nan,
             }
 
         hi_all = np.concatenate(high_vals)
@@ -87,10 +77,6 @@ class ExclusionCorrelationAnalysis:
         }
 
     def _degree_stratified_permutation_test(self, clean_df: pd.DataFrame, obs_beta: float) -> dict:
-        """
-        Permute influential_exclusion_score within degree strata to build a null
-        distribution of beta_exclusion that accounts for degree structure.
-        """
         if np.isnan(obs_beta) or self.n_permutations <= 0:
             return {'perm_p_value_exclusion': np.nan, 'perm_null_mean': np.nan, 'perm_null_std': np.nan}
 
@@ -123,43 +109,26 @@ class ExclusionCorrelationAnalysis:
 
     def analyze(self, df: pd.DataFrame) -> dict:
         base_empty = {
-            'n_obs': 0,
-            'sofia_mean': np.nan,
-            'sofia_std': np.nan,
-            'sofia_median': np.nan,
-            'sofia_p25': np.nan,
-            'sofia_p75': np.nan,
-            'sofia_p90': np.nan,
-            'sofia_p95': np.nan,
-            'univariate_r': np.nan,
-            'univariate_p_value': np.nan,
-            'multivariate_coef_exclusion': np.nan,
-            'multivariate_se_hc3_exclusion': np.nan,
-            'multivariate_p_value_exclusion': np.nan,
-            'multivariate_ci_low_exclusion': np.nan,
-            'multivariate_ci_high_exclusion': np.nan,
-            'multivariate_partial_r2_exclusion': np.nan,
-            'perm_p_value_exclusion': np.nan,
-            'perm_null_mean': np.nan,
-            'perm_null_std': np.nan,
-            'multivariate_binary_coef_exclusion': np.nan,
-            'multivariate_binary_se_hc3_exclusion': np.nan,
-            'multivariate_binary_p_value_exclusion': np.nan,
-            'multivariate_binary_ci_low_exclusion': np.nan,
+            'n_obs': 0, 'sofia_mean': np.nan, 'sofia_std': np.nan, 'sofia_median': np.nan,
+            'sofia_p25': np.nan, 'sofia_p75': np.nan, 'sofia_p90': np.nan, 'sofia_p95': np.nan,
+            'excl_p10': np.nan, 'excl_p25': np.nan, 'excl_median': np.nan, 'excl_p75': np.nan, 'excl_p90': np.nan,
+            'univariate_r': np.nan, 'univariate_p_value': np.nan,
+            'multivariate_coef_exclusion': np.nan, 'multivariate_se_hc3_exclusion': np.nan,
+            'multivariate_p_value_exclusion': np.nan, 'multivariate_ci_low_exclusion': np.nan,
+            'multivariate_ci_high_exclusion': np.nan, 'multivariate_partial_r2_exclusion': np.nan,
+            'count_coef_exclusion': np.nan, 'count_se_hc3_exclusion': np.nan,
+            'count_p_value_exclusion': np.nan, 'count_partial_r2_exclusion': np.nan,
+            'perm_p_value_exclusion': np.nan, 'perm_null_mean': np.nan, 'perm_null_std': np.nan,
+            'multivariate_binary_coef_exclusion': np.nan, 'multivariate_binary_se_hc3_exclusion': np.nan,
+            'multivariate_binary_p_value_exclusion': np.nan, 'multivariate_binary_ci_low_exclusion': np.nan,
             'multivariate_binary_ci_high_exclusion': np.nan,
-            'interaction_coef_excl_x_hom': np.nan,
-            'interaction_se_hc3': np.nan,
-            'interaction_p_value': np.nan,
-            'interaction_ci_low': np.nan,
-            'interaction_ci_high': np.nan,
-            'subpop_n_high': 0,
-            'subpop_n_low': 0,
-            'subpop_median_high': np.nan,
-            'subpop_median_low': np.nan,
-            'subpop_median_diff': np.nan,
-            'subpop_mean_diff': np.nan,
-            'subpop_cliffs_delta': np.nan,
-            'subpop_mannwhitney_p': np.nan,
+            'interaction_coef_excl_x_hom': np.nan, 'interaction_se_hc3': np.nan,
+            'interaction_p_value': np.nan, 'interaction_ci_low': np.nan, 'interaction_ci_high': np.nan,
+            'homophily_p25': np.nan, 'homophily_p75': np.nan,
+            'marginal_slope_low_homophily': np.nan, 'marginal_slope_high_homophily': np.nan,
+            'subpop_n_high': 0, 'subpop_n_low': 0, 'subpop_median_high': np.nan,
+            'subpop_median_low': np.nan, 'subpop_median_diff': np.nan, 'subpop_mean_diff': np.nan,
+            'subpop_cliffs_delta': np.nan, 'subpop_mannwhitney_p': np.nan,
         }
         if df.empty:
             return base_empty
@@ -174,19 +143,19 @@ class ExclusionCorrelationAnalysis:
             return base_empty
 
         y = clean_df['sofia_index'].values
+        x_excl = clean_df['influential_exclusion_score'].values
         dist_stats = {
-            'sofia_mean': float(np.mean(y)),
-            'sofia_std': float(np.std(y)),
-            'sofia_median': float(np.median(y)),
-            'sofia_p25': float(np.percentile(y, 25)),
-            'sofia_p75': float(np.percentile(y, 75)),
-            'sofia_p90': float(np.percentile(y, 90)),
+            'sofia_mean': float(np.mean(y)), 'sofia_std': float(np.std(y)),
+            'sofia_median': float(np.median(y)), 'sofia_p25': float(np.percentile(y, 25)),
+            'sofia_p75': float(np.percentile(y, 75)), 'sofia_p90': float(np.percentile(y, 90)),
             'sofia_p95': float(np.percentile(y, 95)),
+            'excl_p10': float(np.percentile(x_excl, 10)), 'excl_p25': float(np.percentile(x_excl, 25)),
+            'excl_median': float(np.median(x_excl)), 'excl_p75': float(np.percentile(x_excl, 75)),
+            'excl_p90': float(np.percentile(x_excl, 90)),
         }
 
-        x_univ = clean_df['influential_exclusion_score'].values
-        if np.std(x_univ) > 0 and np.std(y) > 0:
-            _, _, r_value_univ, p_value_univ, _ = stats.linregress(x_univ, y)
+        if np.std(x_excl) > 0 and np.std(y) > 0:
+            _, _, r_value_univ, p_value_univ, _ = stats.linregress(x_excl, y)
         else:
             r_value_univ, p_value_univ = 0.0, np.nan
 
@@ -208,18 +177,31 @@ class ExclusionCorrelationAnalysis:
         except Exception:
             coef_excl = se_excl = p_excl = ci_low = ci_high = partial_r2_exclusion = np.nan
 
+        # R3: Effective excluded count predictor (if available)
+        count_coef = count_se = count_p = count_pr2 = np.nan
+        if 'influential_excluded_count' in clean_df.columns and clean_df['influential_excluded_count'].notna().all():
+            try:
+                X_cnt = clean_df[['influential_excluded_count', 'degree', 'homophily']]
+                ols_cnt = self._fit_ols_hc3(y, X_cnt)
+                count_coef = float(ols_cnt.params['influential_excluded_count'])
+                count_se = float(ols_cnt.bse['influential_excluded_count'])
+                count_p = float(ols_cnt.pvalues['influential_excluded_count'])
+                rss_cnt = float(np.sum(ols_cnt.resid ** 2))
+                count_pr2 = (rss_reduced - rss_cnt) / rss_reduced if rss_reduced > 0 else 0.0
+            except Exception:
+                pass
+
         perm_stats = self._degree_stratified_permutation_test(clean_df, coef_excl)
         subpop_stats = self._degree_matched_subpopulation_test(clean_df)
 
-        # Within-graph interaction test: SOFIA ~ exclusion * homophily + degree
+        # R4: Within-graph interaction + explicit marginal slopes at low (p25) vs high (p75) homophily
         try:
+            hom_mean = clean_df['homophily'].mean()
             excl_c = clean_df['influential_exclusion_score'] - clean_df['influential_exclusion_score'].mean()
-            hom_c = clean_df['homophily'] - clean_df['homophily'].mean()
+            hom_c = clean_df['homophily'] - hom_mean
             X_int = pd.DataFrame({
-                'excl_c': excl_c,
-                'hom_c': hom_c,
-                'excl_x_hom': excl_c * hom_c,
-                'degree': clean_df['degree'],
+                'excl_c': excl_c, 'hom_c': hom_c,
+                'excl_x_hom': excl_c * hom_c, 'degree': clean_df['degree'],
             })
             ols_int = self._fit_ols_hc3(y, X_int)
             int_coef = float(ols_int.params['excl_x_hom'])
@@ -228,52 +210,54 @@ class ExclusionCorrelationAnalysis:
             ci_int = ols_int.conf_int()
             int_ci_low = float(ci_int.loc['excl_x_hom', 0])
             int_ci_high = float(ci_int.loc['excl_x_hom', 1])
+
+            hom_p25 = float(np.percentile(clean_df['homophily'], 25))
+            hom_p75 = float(np.percentile(clean_df['homophily'], 75))
+            base_excl_slope = float(ols_int.params['excl_c'])
+            marginal_low_hom = base_excl_slope + int_coef * (hom_p25 - hom_mean)
+            marginal_high_hom = base_excl_slope + int_coef * (hom_p75 - hom_mean)
         except Exception:
             int_coef = int_se = int_p = int_ci_low = int_ci_high = np.nan
+            hom_p25 = hom_p75 = marginal_low_hom = marginal_high_hom = np.nan
 
-        median_exclusion = clean_df['influential_exclusion_score'].median()
-        if median_exclusion == 0.0:
-            median_exclusion = 0.5
-        clean_df['lost_top_k_neighbor'] = (clean_df['influential_exclusion_score'] > median_exclusion).astype(float)
+        # R3: Non-degenerate binary indicator (lost >= 1 of top-3 influential neighbors)
+        if 'lost_top3_any' in clean_df.columns and clean_df['lost_top3_any'].notna().all():
+            clean_df['lost_top3_binary'] = clean_df['lost_top3_any'].astype(float)
+        else:
+            clean_df['lost_top3_binary'] = (clean_df['influential_exclusion_score'] > 0.5).astype(float)
 
-        if clean_df['lost_top_k_neighbor'].nunique() < 2:
+        if clean_df['lost_top3_binary'].nunique() < 2:
             bin_coef = 0.0
             bin_se = bin_p = bin_ci_low = bin_ci_high = np.nan
         else:
             try:
-                X_bin = clean_df[['lost_top_k_neighbor', 'degree', 'homophily']]
+                X_bin = clean_df[['lost_top3_binary', 'degree', 'homophily']]
                 ols_bin = self._fit_ols_hc3(y, X_bin)
-                bin_coef = float(ols_bin.params['lost_top_k_neighbor'])
-                bin_se = float(ols_bin.bse['lost_top_k_neighbor'])
-                bin_p = float(ols_bin.pvalues['lost_top_k_neighbor'])
+                bin_coef = float(ols_bin.params['lost_top3_binary'])
+                bin_se = float(ols_bin.bse['lost_top3_binary'])
+                bin_p = float(ols_bin.pvalues['lost_top3_binary'])
                 ci_bin = ols_bin.conf_int()
-                bin_ci_low = float(ci_bin.loc['lost_top_k_neighbor', 0])
-                bin_ci_high = float(ci_bin.loc['lost_top_k_neighbor', 1])
+                bin_ci_low = float(ci_bin.loc['lost_top3_binary', 0])
+                bin_ci_high = float(ci_bin.loc['lost_top3_binary', 1])
             except Exception:
                 bin_coef = bin_se = bin_p = bin_ci_low = bin_ci_high = np.nan
 
-        out = {
-            'n_obs': int(n),
-            **dist_stats,
+        return {
+            'n_obs': int(n), **dist_stats,
             'univariate_r': float(r_value_univ),
             'univariate_p_value': float(p_value_univ) if not np.isnan(p_value_univ) else np.nan,
-            'multivariate_coef_exclusion': coef_excl,
-            'multivariate_se_hc3_exclusion': se_excl,
-            'multivariate_p_value_exclusion': p_excl,
-            'multivariate_ci_low_exclusion': ci_low,
-            'multivariate_ci_high_exclusion': ci_high,
-            'multivariate_partial_r2_exclusion': partial_r2_exclusion,
+            'multivariate_coef_exclusion': coef_excl, 'multivariate_se_hc3_exclusion': se_excl,
+            'multivariate_p_value_exclusion': p_excl, 'multivariate_ci_low_exclusion': ci_low,
+            'multivariate_ci_high_exclusion': ci_high, 'multivariate_partial_r2_exclusion': partial_r2_exclusion,
+            'count_coef_exclusion': count_coef, 'count_se_hc3_exclusion': count_se,
+            'count_p_value_exclusion': count_p, 'count_partial_r2_exclusion': count_pr2,
             **perm_stats,
-            'multivariate_binary_coef_exclusion': bin_coef,
-            'multivariate_binary_se_hc3_exclusion': bin_se,
-            'multivariate_binary_p_value_exclusion': bin_p,
-            'multivariate_binary_ci_low_exclusion': bin_ci_low,
+            'multivariate_binary_coef_exclusion': bin_coef, 'multivariate_binary_se_hc3_exclusion': bin_se,
+            'multivariate_binary_p_value_exclusion': bin_p, 'multivariate_binary_ci_low_exclusion': bin_ci_low,
             'multivariate_binary_ci_high_exclusion': bin_ci_high,
-            'interaction_coef_excl_x_hom': int_coef,
-            'interaction_se_hc3': int_se,
-            'interaction_p_value': int_p,
-            'interaction_ci_low': int_ci_low,
-            'interaction_ci_high': int_ci_high,
+            'interaction_coef_excl_x_hom': int_coef, 'interaction_se_hc3': int_se,
+            'interaction_p_value': int_p, 'interaction_ci_low': int_ci_low, 'interaction_ci_high': int_ci_high,
+            'homophily_p25': hom_p25, 'homophily_p75': hom_p75,
+            'marginal_slope_low_homophily': marginal_low_hom, 'marginal_slope_high_homophily': marginal_high_hom,
             **subpop_stats,
         }
-        return out

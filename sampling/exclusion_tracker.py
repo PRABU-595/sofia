@@ -52,44 +52,50 @@ class ExclusionTracker:
         rate[mask] = (possible[mask] - self.total_neighbors_sampled[mask]).float() / possible[mask].float()
         return rate
         
-    def get_influential_exclusion_score(self, node_id: int, top_k_explanation: set) -> float:
-        if len(top_k_explanation) == 0 or self.target_appearances[node_id] == 0:
-            return float('nan')
+    def get_influential_exclusion_details(self, node_id: int, top_k_list: list):
+        """Return (mean_exclusion_fraction, effective_excluded_count, lost_top3_any)."""
+        if len(top_k_list) == 0 or self.target_appearances[node_id] == 0:
+            return float('nan'), float('nan'), float('nan')
 
         eligible_neighbors = (
-            [u for u in top_k_explanation if u in self.full_adj[node_id]]
+            [u for u in top_k_list if u in self.full_adj[node_id]]
             if self.full_adj is not None
-            else list(top_k_explanation)
+            else list(top_k_list)
         )
         if len(eligible_neighbors) == 0:
-            return float('nan')
+            return float('nan'), float('nan'), float('nan')
 
-        total_exclusion = 0.0
         apps = float(self.target_appearances[node_id])
-        for u in eligible_neighbors:
-            sampled_count = self.neighbor_sampled_count[node_id].get(u, 0)
-            exclusion = 1.0 - (sampled_count / apps)
-            total_exclusion += exclusion
+        exclusions = [1.0 - (self.neighbor_sampled_count[node_id].get(u, 0) / apps) for u in eligible_neighbors]
+        mean_frac = float(sum(exclusions) / len(exclusions))
+        eff_count = float(sum(exclusions))
+        top3_excl = exclusions[:3]
+        lost_top3 = 1.0 if any(e > 0.5 for e in top3_excl) else 0.0
+        return mean_frac, eff_count, lost_top3
 
-        return total_exclusion / len(eligible_neighbors)
-        
+    def get_influential_exclusion_score(self, node_id: int, top_k_explanation: set) -> float:
+        mean_frac, _, _ = self.get_influential_exclusion_details(node_id, list(top_k_explanation))
+        return mean_frac
+
     def get_dataframe(self, explanation_bundle, degree_per_node, homophily_per_node):
         exclusion_rates = self.compute_exclusion_rate().numpy()
         degree_per_node = degree_per_node.numpy()
         homophily_per_node = homophily_per_node.numpy()
-        
+
         records = []
         for v in range(self.num_nodes):
             if self.target_appearances[v] > 0 and v in explanation_bundle:
-                top_k = set(explanation_bundle[v])
-                inf_score = self.get_influential_exclusion_score(v, top_k)
-                
+                top_k = list(explanation_bundle[v])
+                inf_score, inf_count, lost_top3 = self.get_influential_exclusion_details(v, top_k)
+
                 records.append({
                     'node_id': v,
                     'degree': degree_per_node[v],
                     'exclusion_rate': exclusion_rates[v],
                     'influential_exclusion_score': inf_score,
+                    'influential_excluded_count': inf_count,
+                    'lost_top3_any': lost_top3,
                     'homophily': homophily_per_node[v]
                 })
-                
+
         return pd.DataFrame(records)

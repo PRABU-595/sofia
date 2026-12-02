@@ -3,6 +3,8 @@ import seaborn as sns
 import pandas as pd
 import numpy as np
 import os
+from matplotlib.lines import Line2D
+
 def plot_instability_by_degree(df: pd.DataFrame, output_dir: str, dataset_name: str):
     if df.empty or 'sofia_index' not in df.columns:
         return
@@ -15,19 +17,19 @@ def plot_instability_by_degree(df: pd.DataFrame, output_dir: str, dataset_name: 
     
     scatter = ax1.scatter(clean_df['log_degree'], clean_df['sofia_index'], c=clean_df['influential_exclusion_score'], cmap='viridis', alpha=0.7, edgecolors='w', linewidth=0.5)
     plt.colorbar(scatter, ax=ax1, label='Influential Neighbor Exclusion Score')
-    sns.regplot(x='log_degree', y='sofia_index', data=clean_df, scatter=False, lowess=True, color='red', ax=ax1, line_kws={'label': 'LOWESS'})
+    sns.regplot(x='log_degree', y='sofia_index', data=clean_df, scatter=False, lowess=True, color='red', ax=ax1)
     ax1.set_title("Instability vs. Node Degree (Exclusion)")
     ax1.set_xlabel("Log(Degree + 1)")
     ax1.set_ylabel("SOFIA-Index")
-    ax1.legend()
+    ax1.legend(handles=[Line2D([0], [0], color='red', lw=2, label='LOWESS Trend')])
     
     scatter2 = ax2.scatter(clean_df['log_degree'], clean_df['sofia_index'], c=clean_df['homophily'], cmap='coolwarm', alpha=0.7, edgecolors='w', linewidth=0.5)
     plt.colorbar(scatter2, ax=ax2, label='Node Homophily')
-    sns.regplot(x='log_degree', y='sofia_index', data=clean_df, scatter=False, lowess=True, color='black', ax=ax2, line_kws={'label': 'LOWESS'})
+    sns.regplot(x='log_degree', y='sofia_index', data=clean_df, scatter=False, lowess=True, color='black', ax=ax2)
     ax2.set_title("Instability vs. Node Degree (Homophily)")
     ax2.set_xlabel("Log(Degree + 1)")
     ax2.set_ylabel("SOFIA-Index")
-    ax2.legend()
+    ax2.legend(handles=[Line2D([0], [0], color='black', lw=2, label='LOWESS Trend')])
     
     plt.tight_layout()
     os.makedirs(output_dir, exist_ok=True)
