@@ -143,13 +143,19 @@ def main():
     else:
         if os.path.exists(model_path) and not args.force:
             print("GNNFull provenance mismatch or missing .meta.json — retraining from scratch...")
+        ckpt_path = os.path.join(models_dir, 'gnn_full.ckpt.pt')
+        if args.force and os.path.exists(ckpt_path):
+            os.remove(ckpt_path)
         optimizer_full = torch.optim.Adam(model_full.parameters(), lr=config['model']['lr'])
         model_full = train_full(
             model_full, data, optimizer_full, epochs=config['model']['epochs'],
             num_layers=num_layers, batch_size=full_batch_size, full_fanout=full_fanout,
+            checkpoint_path=ckpt_path, save_every=5,
         )
         torch.save(model_full.state_dict(), model_path)
         _save_meta(model_meta_path, expected_full_meta)
+        if os.path.exists(ckpt_path):
+            os.remove(ckpt_path)
         full_retrained = True
 
     acc_full = evaluate(model_full, data, data.test_mask, num_neighbors=full_fanout, batch_size=full_batch_size)
@@ -178,13 +184,19 @@ def main():
             nf_retrained.append(False)
         else:
             print(f"Training Noise-Floor GNNFull ({f_idx}, seed={f_seed})...")
+            f_ckpt_path = os.path.join(models_dir, f'gnn_full_nf_{f_idx}.ckpt.pt')
+            if args.force and os.path.exists(f_ckpt_path):
+                os.remove(f_ckpt_path)
             opt_f = torch.optim.Adam(f_model.parameters(), lr=config['model']['lr'])
             f_model = train_full(
                 f_model, data, opt_f, epochs=config['model']['epochs'],
                 num_layers=num_layers, batch_size=full_batch_size, full_fanout=full_fanout,
+                checkpoint_path=f_ckpt_path, save_every=5,
             )
             torch.save(f_model.state_dict(), f_path)
             _save_meta(f_meta_path, f_expected_meta)
+            if os.path.exists(f_ckpt_path):
+                os.remove(f_ckpt_path)
             nf_retrained.append(True)
         full_models.append(f_model)
 

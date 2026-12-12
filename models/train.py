@@ -1,3 +1,4 @@
+import os
 import torch
 import torch.nn.functional as F
 from torch_geometric.loader import NeighborLoader
@@ -17,19 +18,30 @@ def train_full(
     num_layers: int = 2,
     batch_size: int = 512,
     full_fanout: Optional[List[int]] = None,
+    checkpoint_path: Optional[str] = None,
+    save_every: int = 5,
 ):
     """
-    Train the full-neighborhood control model.
+    Train the full-neighborhood control model with optional per-epoch resume checkpointing.
     If full_fanout is all -1, runs exact full-batch on GPU (falling back to NeighborLoader on OOM).
     If full_fanout is a capped fanout (e.g. [500, 500] on Reddit), uses NeighborLoader with that cap.
     """
     if full_fanout is None:
         full_fanout = [-1] * num_layers
 
+    device = next(model.parameters()).device
+    start_epoch = 0
+    if checkpoint_path and os.path.exists(checkpoint_path):
+        ckpt = torch.load(checkpoint_path, map_location=device)
+        model.load_state_dict(ckpt['model_state_dict'])
+        optimizer.load_state_dict(ckpt['optimizer_state_dict'])
+        start_epoch = int(ckpt['epoch']) + 1
+        print(f"Resuming GNNFull from checkpoint {checkpoint_path} (epoch {start_epoch}/{epochs})...")
+
     model.train()
     if _is_full_neighborhood(full_fanout):
         try:
-            pbar = tqdm(range(epochs), desc="GNNFull (Full-Batch)", leave=False)
+            pbar = tqdm(range(start_epoch, epochs), desc="GNNFull (Full-Batch)", leave=False)
             for _ in pbar:
                 optimizer.zero_grad()
                 out = model(data.x, data.edge_index)
@@ -49,8 +61,7 @@ def train_full(
         shuffle=True,
         num_workers=0,
     )
-    device = next(model.parameters()).device
-    for epoch in range(epochs):
+    for epoch in range(start_epoch, epochs):
         pbar = tqdm(loader, desc=f"GNNFull Epoch {epoch+1}/{epochs}", leave=False)
         for batch in pbar:
             optimizer.zero_grad()
@@ -60,6 +71,15 @@ def train_full(
             loss = F.cross_entropy(out[:bs], batch.y[:bs])
             loss.backward()
             optimizer.step()
+        if checkpoint_path and ((epoch + 1) % save_every == 0 or (epoch + 1) == epochs):
+            tmp_path = checkpoint_path + ".tmp"
+            torch.save({
+                'epoch': epoch,
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+            }, tmp_path)
+            os.replace(tmp_path, checkpoint_path)
+            print(f"Saved resume checkpoint at epoch {epoch+1}/{epochs} -> {checkpoint_path}")
     return model
 
 
