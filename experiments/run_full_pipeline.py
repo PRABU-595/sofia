@@ -1,4 +1,5 @@
 import argparse
+import gc
 import json
 import os
 import pickle
@@ -202,7 +203,7 @@ def main():
 
     # 3. Train/Load GNNSampled across seeds with provenance verification (R1)
     num_seeds = config['experiment'].get('num_seeds', 1)
-    sampled_models, trackers, accs_sampled, preds_sampled, margins_sampled = [], [], [], [], []
+    sampled_models, tracker_paths, accs_sampled, preds_sampled, margins_sampled = [], [], [], [], []
     sampled_retrained = []
 
     for seed_idx in range(num_seeds):
@@ -237,10 +238,8 @@ def main():
             and _meta_matches(sampled_meta_path, expected_sampled_meta)
             and not args.force
         ):
-            print(f"Loading verified GNNSampled Seed {seed_idx + 1} and tracker from disk...")
+            print(f"Loading verified GNNSampled Seed {seed_idx + 1} from disk...")
             model_sampled.load_state_dict(torch.load(sampled_model_path, map_location=device))
-            with open(tracker_path, 'rb') as f:
-                tracker = pickle.load(f)
             sampled_retrained.append(False)
         else:
             optimizer_sampled = torch.optim.Adam(model_sampled.parameters(), lr=config['model']['lr'])
@@ -253,6 +252,8 @@ def main():
             _save_meta(sampled_meta_path, expected_sampled_meta)
             with open(tracker_path, 'wb') as f:
                 pickle.dump(tracker, f)
+            del tracker
+            gc.collect()
             sampled_retrained.append(True)
 
         acc_sampled = evaluate(model_sampled, data, data.test_mask, num_neighbors=sampled_fanout, batch_size=sampled_batch_size)
@@ -262,7 +263,7 @@ def main():
         )
 
         sampled_models.append(model_sampled)
-        trackers.append(tracker)
+        tracker_paths.append(tracker_path)
         accs_sampled.append(acc_sampled)
         preds_sampled.append(pred_s)
         margins_sampled.append(margin_s)
@@ -361,8 +362,15 @@ def main():
         'overlap5_same_model': [same_o5[v] for v in valid_indices],
     }).to_csv(os.path.join(exp_output_dir, 'metrics', 'noise_floor.csv'), index=False)
 
-    # 7. Compute Cross-Model Agreement & Exclusion across seeds
+    # 7. Compute Cross-Model Agreement & Exclusion across seeds (streaming trackers to save RAM)
     print("Computing Agreement Metrics across seeds...")
+    full_adj_subset = defaultdict(set)
+    e_row, e_col = data.edge_index.cpu().numpy()
+    for r, c in zip(e_row, e_col):
+        c_int = int(c)
+        if c_int in valid_set:
+            full_adj_subset[c_int].add(int(r))
+
     per_node_cross_j, per_node_cross_o3, per_node_cross_o5 = defaultdict(list), defaultdict(list), defaultdict(list)
     total_empty_empty = 0
     df_meta_rows = []
@@ -382,7 +390,13 @@ def main():
             per_node_cross_o3[idx].append(ov[3])
             per_node_cross_o5[idx].append(ov[5])
 
-        df_meta_seed = trackers[seed_idx].get_dataframe(exp_f_filtered, bundle.degree_per_node, bundle.homophily_per_node)
+        with open(tracker_paths[seed_idx], 'rb') as f:
+            tracker = pickle.load(f)
+        df_meta_seed = tracker.get_dataframe(
+            exp_f_filtered, bundle.degree_per_node, bundle.homophily_per_node, full_adj=full_adj_subset
+        )
+        del tracker
+        gc.collect()
         if not df_meta_seed.empty:
             df_meta_seed = df_meta_seed[df_meta_seed['node_id'].isin(seed_nodes)]
             df_meta_rows.append(df_meta_seed)
