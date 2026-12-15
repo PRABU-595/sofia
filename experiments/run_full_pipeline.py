@@ -322,6 +322,9 @@ def main():
             print(f"Loading verified {fname} ({explainer_type})...")
             with open(exp_path, 'rb') as f:
                 exp_f = pickle.load(f)
+            missing = set(valid_indices) - set(exp_f.keys())
+            if missing:
+                raise RuntimeError(f"Cached {fname} is missing {len(missing)}/{len(valid_indices)} valid_indices; rerun with --force or delete explanation cache.")
         else:
             print(f"Explaining GNNFull ({f_idx}) with {explainer_type}...")
             exp_f = runner.run(f_model, data, valid_indices, desc=f"Explaining GNNFull ({f_idx})")
@@ -347,6 +350,9 @@ def main():
             print(f"Loading verified exp_sampled_seed_{seed_idx} ({explainer_type})...")
             with open(sampled_exp_path, 'rb') as f:
                 exp_s = pickle.load(f)
+            missing_s = set(seed_nodes) - set(exp_s.keys())
+            if missing_s:
+                raise RuntimeError(f"Cached exp_sampled_seed_{seed_idx}.pkl is missing {len(missing_s)}/{len(seed_nodes)} seed nodes; rerun with --force or delete explanation cache.")
         else:
             exp_s = runner.run(sampled_models[seed_idx], data, seed_nodes, desc=f"Explaining Sampled (Seed {seed_idx+1})") if seed_nodes else {}
             with open(sampled_exp_path, 'wb') as f:
@@ -382,6 +388,13 @@ def main():
         seed_nodes = set(valid_indices_per_seed[seed_idx])
         exp_s_filtered = {k: v for k, v in all_exp_sampled[seed_idx].items() if k in seed_nodes}
         exp_f_filtered = {k: v for k, v in exp_full.items() if k in seed_nodes}
+
+        overlap_n = len(set(exp_f_filtered.keys()) & set(exp_s_filtered.keys()))
+        if seed_nodes and overlap_n < 0.5 * len(seed_nodes):
+            raise RuntimeError(
+                f"Seed {seed_idx}: explanation node-set mismatch ({overlap_n}/{len(seed_nodes)} overlap). "
+                "Delete explanation caches and rerun."
+            )
 
         agreement = compute_agreement(exp_f_filtered, exp_s_filtered, k_values=[3, 5, 10])
         total_empty_empty += agreement.n_empty_empty_pairs
@@ -439,6 +452,12 @@ def main():
 
     print(f"Empty-empty Jaccard pairs excluded: {total_empty_empty}")
     print(f"SOFIA-Index filtering stats: {index_calculator.last_stats}")
+
+    if len(df_sofia) < 30:
+        raise RuntimeError(
+            f"Sanity gate failed: only {len(df_sofia)} nodes retained in df_sofia "
+            f"(stats={index_calculator.last_stats}). Aborting instead of writing NaN."
+        )
 
     print("Running Regression, Subpopulation, Permutation & Interaction Analyses...")
     excl_scores = df_sofia['influential_exclusion_score'].dropna() if not df_sofia.empty else pd.Series(dtype=float)
