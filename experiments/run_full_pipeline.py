@@ -1,5 +1,6 @@
 import argparse
 import gc
+import hashlib
 import json
 import os
 import pickle
@@ -297,12 +298,14 @@ def main():
 
     # 5. Run Explanations (explainer-aware directory, provenance-checked)
     runner = ExplanationRunner(config['explainer'], num_layers=num_layers)
+    indices_hash = hashlib.sha256(",".join(map(str, valid_indices)).encode()).hexdigest()[:16]
     exp_meta = {
         'explainer': explainer_type,
         'exp_fanout': list(runner.exp_fanout),
         'top_k': int(runner.top_k),
         'epochs': int(runner.epochs),
         'n_nodes': len(valid_indices),
+        'indices_hash': indices_hash,
     }
 
     all_exp_full = []
