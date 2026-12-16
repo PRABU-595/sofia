@@ -1,5 +1,5 @@
 import torch
-from torch_geometric.datasets import Planetoid, WikipediaNetwork, Actor, Reddit
+from torch_geometric.datasets import Planetoid, WikipediaNetwork, Actor, Reddit, HeterophilousGraphDataset
 from torch_geometric.utils import degree
 from dataclasses import dataclass
 import numpy as np
@@ -33,6 +33,13 @@ class DatasetLoader:
             dataset = Actor(root=os.path.join(self.root, "Actor"))
             data = dataset[0]
             # Actor similarly can have multiple masks
+            if data.train_mask.dim() > 1:
+                data.train_mask = data.train_mask[:, 0]
+                data.val_mask = data.val_mask[:, 0]
+                data.test_mask = data.test_mask[:, 0]
+        elif name in ["roman-empire", "roman_empire"]:
+            dataset = HeterophilousGraphDataset(root=os.path.join(self.root, "HeterophilousGraphDataset"), name="Roman-empire")
+            data = dataset[0]
             if data.train_mask.dim() > 1:
                 data.train_mask = data.train_mask[:, 0]
                 data.val_mask = data.val_mask[:, 0]

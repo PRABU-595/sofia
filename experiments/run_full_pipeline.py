@@ -468,7 +468,7 @@ def main():
     print(f"Exclusion Fraction Max:  {excl_scores.max():.4f}")
     print("-------------------\n")
 
-    analysis_corr = ExclusionCorrelationAnalysis(n_permutations=1000, n_degree_strata=5, seed=args.seed)
+    analysis_corr = ExclusionCorrelationAnalysis(n_permutations=10000, n_degree_strata=5, seed=args.seed)
     results_corr = analysis_corr.analyze(df_sofia)
 
     subset_local_homophily = df_sofia['homophily'][df_sofia['homophily'] >= 0].mean() if not df_sofia.empty else np.nan
@@ -530,11 +530,11 @@ def main():
         print(f"SOFIA (k=3 / k=5):    mean={df_sofia['sofia_k3'].mean():.4f} / {df_sofia['sofia_k5'].mean():.4f}")
     print(f"Beta Exclusion:       {results_corr['multivariate_coef_exclusion']:.4f} (SE_HC3={results_corr['multivariate_se_hc3_exclusion']:.4f})")
     print(f"95% CI (HC3):         [{results_corr['multivariate_ci_low_exclusion']:.4f}, {results_corr['multivariate_ci_high_exclusion']:.4f}]")
-    print(f"p-value (HC3 / Perm): {results_corr['multivariate_p_value_exclusion']:.4e} / {results_corr['perm_p_value_exclusion']:.4e}")
+    print(f"p-value (Perm / HC3): {results_corr['perm_p_value_exclusion']:.4e} / {results_corr['multivariate_p_value_exclusion']:.4e}")
     print(f"Partial R^2 (Excl):   {results_corr['multivariate_partial_r2_exclusion']:.4f}")
     print(f"Count Excl Beta:      {results_corr['count_coef_exclusion']:.4f} (p={results_corr['count_p_value_exclusion']:.4e}, R^2={results_corr['count_partial_r2_exclusion']:.4f})")
-    print(f"Subpop (Deg-Matched): med_diff={results_corr['subpop_median_diff']:.4f}, Cliff_d={results_corr['subpop_cliffs_delta']:.4f}, MW_p={results_corr['subpop_mannwhitney_p']:.4e}")
-    print(f"Within-Graph Excl*Hom:{results_corr['interaction_coef_excl_x_hom']:.4f} (SE={results_corr['interaction_se_hc3']:.4f}, p={results_corr['interaction_p_value']:.4e})")
+    print(f"Subpop (Deg-Matched): med_diff={results_corr['subpop_median_diff']:.4f}, Cliff_d={results_corr['subpop_cliffs_delta']:.4f}, p_perm={results_corr['subpop_perm_p']:.4e} (MW_p={results_corr['subpop_mannwhitney_p']:.4e})")
+    print(f"Within-Graph Excl*Hom:{results_corr['interaction_coef_excl_x_hom']:.4f} (SE={results_corr['interaction_se_hc3']:.4f}, p_perm={results_corr['interaction_perm_p']:.4e}, p_HC3={results_corr['interaction_p_value']:.4e})")
     print(f"Marginal Slope (Hom): low(p25={results_corr['homophily_p25']:.3f})={results_corr['marginal_slope_low_homophily']:.4f} vs high(p75={results_corr['homophily_p75']:.3f})={results_corr['marginal_slope_high_homophily']:.4f}")
     print("=" * 80)
 

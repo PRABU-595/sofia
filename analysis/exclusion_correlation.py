@@ -5,14 +5,13 @@ import statsmodels.api as sm
 
 
 class ExclusionCorrelationAnalysis:
-    def __init__(self, n_permutations: int = 1000, n_degree_strata: int = 5, seed: int = 42):
+    def __init__(self, n_permutations: int = 10000, n_degree_strata: int = 5, seed: int = 42):
         self.n_permutations = n_permutations
         self.n_degree_strata = n_degree_strata
         self.seed = seed
 
     @staticmethod
     def _fit_ols_hc3(y: np.ndarray, X_df: pd.DataFrame):
-        """Fit OLS with HC3 heteroskedasticity-robust standard errors."""
         X_const = sm.add_constant(X_df, has_constant='add')
         return sm.OLS(y, X_const).fit(cov_type='HC3')
 
@@ -25,45 +24,54 @@ class ExclusionCorrelationAnalysis:
 
     @staticmethod
     def _cliffs_delta(x: np.ndarray, y: np.ndarray) -> float:
-        """Compute Cliff's delta effect size P(x > y) - P(x < y)."""
         if len(x) == 0 or len(y) == 0:
             return np.nan
         diff = x[:, None] - y[None, :]
         return float((np.sum(diff > 0) - np.sum(diff < 0)) / (len(x) * len(y)))
 
-    def _degree_matched_subpopulation_test(self, clean_df: pd.DataFrame) -> dict:
-        strata = self._assign_degree_strata(clean_df['degree'], self.n_degree_strata)
+    @staticmethod
+    def _compute_subpop_diff(y: np.ndarray, excl: np.ndarray, strata_indices: list):
         high_vals, low_vals = [], []
-
-        for s in strata.unique():
-            sub = clean_df[strata == s]
-            if len(sub) < 6:
+        for idxs in strata_indices:
+            if len(idxs) < 6:
                 continue
-            q_low = sub['influential_exclusion_score'].quantile(1.0 / 3.0)
-            q_high = sub['influential_exclusion_score'].quantile(2.0 / 3.0)
+            sub_e = excl[idxs]
+            sub_y = y[idxs]
+            q_low = np.quantile(sub_e, 1.0 / 3.0)
+            q_high = np.quantile(sub_e, 2.0 / 3.0)
             if q_high > q_low:
-                hi = sub[sub['influential_exclusion_score'] >= q_high]['sofia_index'].values
-                lo = sub[sub['influential_exclusion_score'] <= q_low]['sofia_index'].values
+                hi = sub_y[sub_e >= q_high]
+                lo = sub_y[sub_e <= q_low]
             else:
-                med = sub['influential_exclusion_score'].median()
-                hi = sub[sub['influential_exclusion_score'] > med]['sofia_index'].values
-                lo = sub[sub['influential_exclusion_score'] <= med]['sofia_index'].values
+                med = np.median(sub_e)
+                hi = sub_y[sub_e > med]
+                lo = sub_y[sub_e <= med]
             if len(hi) > 0 and len(lo) > 0:
                 high_vals.append(hi)
                 low_vals.append(lo)
-
         if not high_vals or not low_vals:
+            return None, None
+        return np.concatenate(high_vals), np.concatenate(low_vals)
+
+    def _degree_matched_subpopulation_test(self, clean_df: pd.DataFrame) -> dict:
+        strata = self._assign_degree_strata(clean_df['degree'], self.n_degree_strata).values
+        strata_indices = [np.where(strata == s)[0] for s in np.unique(strata)]
+        y = clean_df['sofia_index'].values
+        excl = clean_df['influential_exclusion_score'].values
+
+        hi_all, lo_all = self._compute_subpop_diff(y, excl, strata_indices)
+        if hi_all is None:
             return {
                 'subpop_n_high': 0, 'subpop_n_low': 0,
                 'subpop_median_high': np.nan, 'subpop_median_low': np.nan,
                 'subpop_median_diff': np.nan, 'subpop_mean_diff': np.nan,
                 'subpop_cliffs_delta': np.nan, 'subpop_mannwhitney_p': np.nan,
+                'subpop_perm_p': np.nan,
             }
 
-        hi_all = np.concatenate(high_vals)
-        lo_all = np.concatenate(low_vals)
         _, mw_p = stats.mannwhitneyu(hi_all, lo_all, alternative='two-sided')
         cliffs = self._cliffs_delta(hi_all, lo_all)
+        obs_mean_diff = float(np.mean(hi_all) - np.mean(lo_all))
 
         return {
             'subpop_n_high': int(len(hi_all)),
@@ -71,14 +79,34 @@ class ExclusionCorrelationAnalysis:
             'subpop_median_high': float(np.median(hi_all)),
             'subpop_median_low': float(np.median(lo_all)),
             'subpop_median_diff': float(np.median(hi_all) - np.median(lo_all)),
-            'subpop_mean_diff': float(np.mean(hi_all) - np.mean(lo_all)),
+            'subpop_mean_diff': obs_mean_diff,
             'subpop_cliffs_delta': cliffs,
             'subpop_mannwhitney_p': float(mw_p),
+            'subpop_perm_p': np.nan,
         }
 
-    def _degree_stratified_permutation_test(self, clean_df: pd.DataFrame, obs_beta: float) -> dict:
-        if np.isnan(obs_beta) or self.n_permutations <= 0:
-            return {'perm_p_value_exclusion': np.nan, 'perm_null_mean': np.nan, 'perm_null_std': np.nan}
+    def _degree_stratified_permutation_suite(
+        self,
+        clean_df: pd.DataFrame,
+        obs_beta: float,
+        obs_int_beta: float,
+        obs_subpop_mean_diff: float,
+    ) -> dict:
+        """
+        Runs a unified degree-stratified permutation test (shuffling exclusion within
+        degree strata) for:
+          1) Main multivariate beta_exclusion (perm_p_value_exclusion)
+          2) Within-graph interaction excl_x_hom (interaction_perm_p)
+          3) Degree-matched subpopulation mean difference (subpop_perm_p)
+        """
+        if self.n_permutations <= 0:
+            return {
+                'perm_p_value_exclusion': np.nan,
+                'perm_null_mean': np.nan,
+                'perm_null_std': np.nan,
+                'interaction_perm_p': np.nan,
+                'subpop_perm_p': np.nan,
+            }
 
         rng = np.random.default_rng(self.seed)
         strata = self._assign_degree_strata(clean_df['degree'], self.n_degree_strata).values
@@ -88,23 +116,57 @@ class ExclusionCorrelationAnalysis:
         excl_orig = clean_df['influential_exclusion_score'].values
         deg = clean_df['degree'].values
         hom = clean_df['homophily'].values
+        hom_c = hom - np.mean(hom)
         ones = np.ones(len(clean_df))
 
         null_betas = np.empty(self.n_permutations, dtype=float)
+        null_int_betas = np.empty(self.n_permutations, dtype=float)
+        null_subpop_diffs = np.empty(self.n_permutations, dtype=float)
+
+        run_beta = not np.isnan(obs_beta)
+        run_int = not np.isnan(obs_int_beta)
+        run_subpop = not np.isnan(obs_subpop_mean_diff)
+
         for i in range(self.n_permutations):
             excl_perm = excl_orig.copy()
             for idxs in strata_indices:
                 if len(idxs) > 1:
                     excl_perm[idxs] = rng.permutation(excl_perm[idxs])
-            X_perm = np.column_stack((ones, excl_perm, deg, hom))
-            coef, _, _, _ = np.linalg.lstsq(X_perm, y, rcond=None)
-            null_betas[i] = coef[1]
 
-        p_perm = (1.0 + np.sum(np.abs(null_betas) >= abs(obs_beta))) / (self.n_permutations + 1.0)
+            if run_beta:
+                X_perm = np.column_stack((ones, excl_perm, deg, hom))
+                coef, _, _, _ = np.linalg.lstsq(X_perm, y, rcond=None)
+                null_betas[i] = coef[1]
+
+            if run_int:
+                excl_c_perm = excl_perm - np.mean(excl_perm)
+                X_int_perm = np.column_stack((ones, excl_c_perm, hom_c, excl_c_perm * hom_c, deg))
+                coef_int, _, _, _ = np.linalg.lstsq(X_int_perm, y, rcond=None)
+                null_int_betas[i] = coef_int[3]
+
+            if run_subpop:
+                hi_p, lo_p = self._compute_subpop_diff(y, excl_perm, strata_indices)
+                null_subpop_diffs[i] = (np.mean(hi_p) - np.mean(lo_p)) if hi_p is not None else 0.0
+
+        p_beta = (
+            float((1.0 + np.sum(np.abs(null_betas) >= abs(obs_beta))) / (self.n_permutations + 1.0))
+            if run_beta else np.nan
+        )
+        p_int = (
+            float((1.0 + np.sum(np.abs(null_int_betas) >= abs(obs_int_beta))) / (self.n_permutations + 1.0))
+            if run_int else np.nan
+        )
+        p_subpop = (
+            float((1.0 + np.sum(np.abs(null_subpop_diffs) >= abs(obs_subpop_mean_diff))) / (self.n_permutations + 1.0))
+            if run_subpop else np.nan
+        )
+
         return {
-            'perm_p_value_exclusion': float(p_perm),
-            'perm_null_mean': float(np.mean(null_betas)),
-            'perm_null_std': float(np.std(null_betas)),
+            'perm_p_value_exclusion': p_beta,
+            'perm_null_mean': float(np.mean(null_betas)) if run_beta else np.nan,
+            'perm_null_std': float(np.std(null_betas)) if run_beta else np.nan,
+            'interaction_perm_p': p_int,
+            'subpop_perm_p': p_subpop,
         }
 
     def analyze(self, df: pd.DataFrame) -> dict:
@@ -123,12 +185,13 @@ class ExclusionCorrelationAnalysis:
             'multivariate_binary_p_value_exclusion': np.nan, 'multivariate_binary_ci_low_exclusion': np.nan,
             'multivariate_binary_ci_high_exclusion': np.nan,
             'interaction_coef_excl_x_hom': np.nan, 'interaction_se_hc3': np.nan,
-            'interaction_p_value': np.nan, 'interaction_ci_low': np.nan, 'interaction_ci_high': np.nan,
+            'interaction_p_value': np.nan, 'interaction_perm_p': np.nan,
+            'interaction_ci_low': np.nan, 'interaction_ci_high': np.nan,
             'homophily_p25': np.nan, 'homophily_p75': np.nan,
             'marginal_slope_low_homophily': np.nan, 'marginal_slope_high_homophily': np.nan,
             'subpop_n_high': 0, 'subpop_n_low': 0, 'subpop_median_high': np.nan,
             'subpop_median_low': np.nan, 'subpop_median_diff': np.nan, 'subpop_mean_diff': np.nan,
-            'subpop_cliffs_delta': np.nan, 'subpop_mannwhitney_p': np.nan,
+            'subpop_cliffs_delta': np.nan, 'subpop_mannwhitney_p': np.nan, 'subpop_perm_p': np.nan,
         }
         if df.empty:
             return base_empty
@@ -177,7 +240,6 @@ class ExclusionCorrelationAnalysis:
         except Exception:
             coef_excl = se_excl = p_excl = ci_low = ci_high = partial_r2_exclusion = np.nan
 
-        # R3: Effective excluded count predictor (if available)
         count_coef = count_se = count_p = count_pr2 = np.nan
         if 'influential_excluded_count' in clean_df.columns and clean_df['influential_excluded_count'].notna().all():
             try:
@@ -191,10 +253,8 @@ class ExclusionCorrelationAnalysis:
             except Exception:
                 pass
 
-        perm_stats = self._degree_stratified_permutation_test(clean_df, coef_excl)
         subpop_stats = self._degree_matched_subpopulation_test(clean_df)
 
-        # R4: Within-graph interaction + explicit marginal slopes at low (p25) vs high (p75) homophily
         try:
             hom_mean = clean_df['homophily'].mean()
             excl_c = clean_df['influential_exclusion_score'] - clean_df['influential_exclusion_score'].mean()
@@ -220,7 +280,12 @@ class ExclusionCorrelationAnalysis:
             int_coef = int_se = int_p = int_ci_low = int_ci_high = np.nan
             hom_p25 = hom_p75 = marginal_low_hom = marginal_high_hom = np.nan
 
-        # R3: Non-degenerate binary indicator (lost >= 1 of top-3 influential neighbors)
+        perm_stats = self._degree_stratified_permutation_suite(
+            clean_df, coef_excl, int_coef, subpop_stats['subpop_mean_diff']
+        )
+        subpop_stats['subpop_perm_p'] = perm_stats.pop('subpop_perm_p')
+        int_perm_p = perm_stats.pop('interaction_perm_p')
+
         if 'lost_top3_any' in clean_df.columns and clean_df['lost_top3_any'].notna().all():
             clean_df['lost_top3_binary'] = clean_df['lost_top3_any'].astype(float)
         else:
@@ -256,7 +321,8 @@ class ExclusionCorrelationAnalysis:
             'multivariate_binary_p_value_exclusion': bin_p, 'multivariate_binary_ci_low_exclusion': bin_ci_low,
             'multivariate_binary_ci_high_exclusion': bin_ci_high,
             'interaction_coef_excl_x_hom': int_coef, 'interaction_se_hc3': int_se,
-            'interaction_p_value': int_p, 'interaction_ci_low': int_ci_low, 'interaction_ci_high': int_ci_high,
+            'interaction_p_value': int_p, 'interaction_perm_p': int_perm_p,
+            'interaction_ci_low': int_ci_low, 'interaction_ci_high': int_ci_high,
             'homophily_p25': hom_p25, 'homophily_p75': hom_p75,
             'marginal_slope_low_homophily': marginal_low_hom, 'marginal_slope_high_homophily': marginal_high_hom,
             **subpop_stats,
