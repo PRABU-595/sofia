@@ -459,6 +459,13 @@ def main():
             f"(stats={index_calculator.last_stats}). Aborting instead of writing NaN."
         )
 
+    if df_sofia['jaccard_same'].std() < 1e-6 or df_sofia['sofia_index'].std() < 1e-6:
+        raise RuntimeError(
+            f"Degenerate measurement on {args.dataset}: zero variance in jaccard_same "
+            f"(std={df_sofia['jaccard_same'].std():.2e}) or sofia_index (std={df_sofia['sofia_index'].std():.2e}). "
+            f"Median degree ({df_sofia['degree'].median():.1f}) may be <= top_k ({runner.top_k}). Aborting."
+        )
+
     print("Running Regression, Subpopulation, Permutation & Interaction Analyses...")
     excl_scores = df_sofia['influential_exclusion_score'].dropna() if not df_sofia.empty else pd.Series(dtype=float)
     print("\n--- Diagnostics ---")

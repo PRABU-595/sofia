@@ -44,6 +44,20 @@ class DatasetLoader:
                 data.train_mask = data.train_mask[:, 0]
                 data.val_mask = data.val_mask[:, 0]
                 data.test_mask = data.test_mask[:, 0]
+        elif name in ["amazon-ratings", "amazon_ratings"]:
+            dataset = HeterophilousGraphDataset(root=os.path.join(self.root, "HeterophilousGraphDataset"), name="Amazon-ratings")
+            data = dataset[0]
+            if data.train_mask.dim() > 1:
+                data.train_mask = data.train_mask[:, 0]
+                data.val_mask = data.val_mask[:, 0]
+                data.test_mask = data.test_mask[:, 0]
+        elif name == "tolokers":
+            dataset = HeterophilousGraphDataset(root=os.path.join(self.root, "HeterophilousGraphDataset"), name="Tolokers")
+            data = dataset[0]
+            if data.train_mask.dim() > 1:
+                data.train_mask = data.train_mask[:, 0]
+                data.val_mask = data.val_mask[:, 0]
+                data.test_mask = data.test_mask[:, 0]
         elif name == "reddit":
             dataset = Reddit(root=os.path.join(self.root, "Reddit"))
             data = dataset[0]
