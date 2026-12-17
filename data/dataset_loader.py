@@ -66,8 +66,8 @@ class DatasetLoader:
         labels = data.y
         same_label_edges = (labels[row] == labels[col]).float()
         homophily = torch.zeros(data.num_nodes, dtype=torch.float32)
-        homophily.scatter_add_(0, row, same_label_edges)
-        node_degrees = degree(row, num_nodes=data.num_nodes)
+        homophily.scatter_add_(0, col, same_label_edges)
+        node_degrees = degree(col, num_nodes=data.num_nodes)
         mask = node_degrees > 0
         homophily[mask] = homophily[mask] / node_degrees[mask]
         homophily[~mask] = -1.0
@@ -75,7 +75,7 @@ class DatasetLoader:
 
     def _compute_node_degree(self, data) -> torch.Tensor:
         row, col = data.edge_index
-        return degree(row, num_nodes=data.num_nodes)
+        return degree(col, num_nodes=data.num_nodes)
 
     @staticmethod
     def get_homophily_bins(homophily_per_node: torch.Tensor, n_bins: int = 5) -> dict:
