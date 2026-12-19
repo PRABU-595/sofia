@@ -84,7 +84,9 @@ def _perm_test(
     if len(y) < 10 or np.any(np.isnan(x_target)):
         return np.nan, np.nan, np.nan
     if np.std(x_target) == 0 or np.std(y) == 0:
-        return 0.0, 0.0, 1.0
+        reason = 'predictor' if np.std(x_target) == 0 else 'SOFIA'
+        print(f"  [untestable] zero variance in {reason} (nunique={len(np.unique(x_target))})")
+        return np.nan, np.nan, np.nan
 
     valid_covs = [c for c in covariates if not np.any(np.isnan(c))]
     ones = np.ones(len(y))
