@@ -81,8 +81,10 @@ def _perm_test(
     Uses degree-stratified permutation when stratify_by_degree=True, or unstratified
     permutation when testing degree itself (B1_Structural_LogDegree).
     """
-    if len(y) < 10 or np.any(np.isnan(x_target)) or np.std(x_target) == 0 or np.std(y) == 0:
+    if len(y) < 10 or np.any(np.isnan(x_target)):
         return np.nan, np.nan, np.nan
+    if np.std(x_target) == 0 or np.std(y) == 0:
+        return 0.0, 0.0, 1.0
 
     valid_covs = [c for c in covariates if not np.any(np.isnan(c))]
     ones = np.ones(len(y))

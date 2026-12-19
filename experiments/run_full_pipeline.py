@@ -61,6 +61,7 @@ def main():
     parser.add_argument('--fanout', type=int, nargs='+', default=None)
     parser.add_argument('--explainer', type=str, default=None)
     parser.add_argument('--min-margin', type=float, default=None)
+    parser.add_argument('--min-same-jaccard', type=float, default=None, help='Minimum baseline same-model Jaccard threshold for SOFIA-Index (default: 0.10)')
     parser.add_argument('--force', action='store_true', help='Ignore cached models/explanations and recompute from scratch')
     args = parser.parse_args()
 
@@ -89,6 +90,7 @@ def main():
     full_batch_size = config['model'].get('full_batch_size', config['sampling'].get('batch_size', 512))
     sampled_batch_size = config['sampling'].get('batch_size', 512)
     min_margin = args.min_margin if args.min_margin is not None else float(config['experiment'].get('min_confidence_margin', 0.0))
+    min_same_jaccard = args.min_same_jaccard if args.min_same_jaccard is not None else float(config['metrics'].get('min_same_jaccard', 0.10))
 
     # R2: Separate models/trackers from explainer-specific outputs
     base_output_dir = os.path.join(config['experiment']['output_dir'], args.dataset)
@@ -428,7 +430,7 @@ def main():
 
     # 8. Compute SOFIA-Index (k=10 Jaccard, plus k=3 and k=5 Overlap)
     print("Computing SOFIA-Index...")
-    index_calculator = InstabilityIndex(min_same_jaccard=0.10)
+    index_calculator = InstabilityIndex(min_same_jaccard=min_same_jaccard)
     df_sofia = index_calculator.compute(df_meta_combined, final_cross_jaccard, same_j)
 
     if not df_sofia.empty:
@@ -499,14 +501,15 @@ def main():
             f.write(f"sofia_filter_{k}: {v}\n")
 
     sensitivity_lines = []
-    for thresh in [0.0, 0.05, 0.10, 0.15]:
+    for thresh in [0.05, 0.10, 0.15]:
         calc_t = InstabilityIndex(min_same_jaccard=thresh)
         df_t = calc_t.compute(df_meta_combined, final_cross_jaccard, same_j)
-        res_t = ExclusionCorrelationAnalysis(n_permutations=0).analyze(df_t)
+        res_t = ExclusionCorrelationAnalysis(n_permutations=10000, n_degree_strata=5, seed=args.seed).analyze(df_t)
         sensitivity_lines.append(
             f"threshold={thresh:.2f} | n={res_t['n_obs']} | mean_sofia={res_t['sofia_mean']:.4f} | "
-            f"beta={res_t['multivariate_coef_exclusion']:.4f} | se_hc3={res_t['multivariate_se_hc3_exclusion']:.4f} | "
-            f"p_hc3={res_t['multivariate_p_value_exclusion']:.4e} | partial_r2={res_t['multivariate_partial_r2_exclusion']:.4f}"
+            f"beta={res_t['multivariate_coef_exclusion']:.4f} | p_perm={res_t['perm_p_value_exclusion']:.4e} | "
+            f"partial_r2={res_t['multivariate_partial_r2_exclusion']:.4f} | cliffs_d={res_t['subpop_cliffs_delta']:.4f} | "
+            f"subpop_p_perm={res_t['subpop_perm_p']:.4e}"
         )
     with open(os.path.join(exp_output_dir, 'metrics', 'sofia_sensitivity.txt'), 'w') as f:
         f.write("\n".join(sensitivity_lines) + "\n")
