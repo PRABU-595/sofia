@@ -42,3 +42,11 @@ The unit is the trained model, not the node.
 ## OUTPUT
 - Every cell including nulls, mean gap and SD per fan-out, raw CSVs.
 - Smoke-test with 1 seed and 10 nodes on `chameleon`, discard that output, then run `chameleon`, `tolokers`, `reddit`.
+
+## AMENDMENT 1 (after the 10-node smoke test, before any full run)
+- Full models use the same mini-batch loop, batch size and epochs as sampled
+  models (512; reddit 256 for all). Before, full models took one full-batch
+  step per epoch, so optimization differed as well as fan-out.
+- Chameleon nodes come from all splits, because only 51 test nodes were
+  eligible in the smoke test. Tolokers and reddit stay test-only.
+- Hypotheses, outcome, tests and pass criteria are unchanged.

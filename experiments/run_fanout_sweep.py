@@ -470,6 +470,9 @@ def main() -> None:
     exp_fanout = [500, 500] if dataset_name == 'reddit' else [-1, -1]
     full_batch_size = int(config['model'].get('full_batch_size', config['sampling']['batch_size']))
     sampled_batch_size = int(config['sampling']['batch_size'])
+    if dataset_name == 'reddit':
+        sampled_batch_size = 256
+    full_batch_size = sampled_batch_size
     explainer_lr = float(config['explainer'].get('lr', 0.01))
     compute_auc = (dataset_name == 'tolokers')
 
@@ -495,6 +498,8 @@ def main() -> None:
 
     data_dev = data.to(device)
     test_mask_cpu = data.test_mask.cpu()
+    if dataset_name == 'chameleon':
+        test_mask_cpu = (data.train_mask | data.val_mask | data.test_mask).cpu()
 
     # 1. Train ALL 3 full models fresh
     full_models: Dict[int, GNNFull] = {}
@@ -509,10 +514,10 @@ def main() -> None:
             num_layers=num_layers, dropout=dropout, seed=seed,
         ).to(device)
         opt = torch.optim.Adam(model.parameters(), lr=lr)
-        model = train_full(
+        # Same mini-batch loop as sampled models: only fan-out differs
+        model = train_sampled(
             model, data_dev, opt,
-            epochs=epochs, num_layers=num_layers,
-            batch_size=full_batch_size, full_fanout=full_fanout,
+            fanout=full_fanout, batch_size=sampled_batch_size, epochs=epochs,
         )
         preds, acc, auc = evaluate_predictions(
             model, data_dev, data_dev.test_mask,
