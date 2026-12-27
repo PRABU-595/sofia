@@ -26,6 +26,7 @@ from explainers.saliency_explainer import get_saliency_explainer
 from models.gnn_full import GNNFull
 from models.gnn_sampled import GNNSampled
 from models.train import _is_full_neighborhood, train_full, train_sampled
+from models.exact_full import ExactFullSAGE, predict_exact_full, train_exact_full
 
 DEFAULT_CONFIGS = {
     'chameleon': 'configs/chameleon_aggressive.yaml',
@@ -362,6 +363,17 @@ def parse_fanout_list(raw: str) -> List[List[int]]:
     return fanouts
 
 
+def explain_resumable(cache, *a, **kw):
+    """Load finished explanations if this model was already explained."""
+    if cache and os.path.exists(cache):
+        return torch.load(cache, weights_only=False)
+    out = explain_with_cached_subgraphs(*a, **kw)
+    if cache:
+        torch.save(out, cache + '.tmp')
+        os.replace(cache + '.tmp', cache)
+    return out
+
+
 def fanout_label(fanout: List[int]) -> str:
     return f"{fanout[0]}x{fanout[1]}"
 
@@ -501,6 +513,12 @@ def main() -> None:
     if dataset_name == 'chameleon':
         test_mask_cpu = (data.train_mask | data.val_mask | data.test_mask).cpu()
 
+    is_reddit = dataset_name == 'reddit'
+    exact = ExactFullSAGE(data_dev.x, data_dev.edge_index) if is_reddit else None
+
+    def exp_cache(label, seed, exp_type):
+        return os.path.join(models_dir, f"exp_{label}_{seed}_{exp_type}.pt") if is_reddit else None
+
     # 1. Train ALL 3 full models fresh
     full_models: Dict[int, GNNFull] = {}
     full_preds: Dict[int, torch.Tensor] = {}
@@ -514,16 +532,29 @@ def main() -> None:
             num_layers=num_layers, dropout=dropout, seed=seed,
         ).to(device)
         opt = torch.optim.Adam(model.parameters(), lr=lr)
-        # Same mini-batch loop as sampled models: only fan-out differs
-        model = train_sampled(
-            model, data_dev, opt,
-            fanout=full_fanout, batch_size=sampled_batch_size, epochs=epochs,
-        )
-        preds, acc, auc = evaluate_predictions(
-            model, data_dev, data_dev.test_mask,
-            num_neighbors=full_fanout, batch_size=full_batch_size,
-            compute_auc=compute_auc,
-        )
+        # Same batch size, epochs and steps as sampled models: only fan-out differs
+        ckpt_path = os.path.join(models_dir, f"full_seed_{seed}.pt")
+        if is_reddit:
+            if os.path.exists(ckpt_path):
+                print(f"  Resuming from {ckpt_path}")
+                model.load_state_dict(torch.load(ckpt_path, map_location=device))
+            else:
+                model = train_exact_full(model, exact, data_dev.y, data_dev.train_mask,
+                                         opt, sampled_batch_size, epochs)
+            preds = predict_exact_full(model, exact)
+            tm = data_dev.test_mask
+            acc, auc = float((preds[tm] == data_dev.y[tm]).float().mean()), float('nan')
+            preds = preds.cpu()
+        else:
+            model = train_sampled(
+                model, data_dev, opt,
+                fanout=full_fanout, batch_size=sampled_batch_size, epochs=epochs,
+            )
+            preds, acc, auc = evaluate_predictions(
+                model, data_dev, data_dev.test_mask,
+                num_neighbors=full_fanout, batch_size=full_batch_size,
+                compute_auc=compute_auc,
+            )
         print(f"  Full seed={seed}: test_acc={acc:.4f}" + (f", test_roc_auc={auc:.4f}" if compute_auc else ""))
         ckpt_path = os.path.join(models_dir, f"full_seed_{seed}.pt")
         torch.save(model.state_dict(), ckpt_path)
@@ -538,6 +569,10 @@ def main() -> None:
             'test_acc': acc,
             'test_roc_auc': auc,
         })
+
+    del exact
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     # 2. Select nodes: test mask, 11-500 unique in-neighbors (no self-loops), correct in ALL full models
     y_cpu = data.y.cpu()
@@ -583,7 +618,8 @@ def main() -> None:
     for exp_type in explainers:
         print(f"\n[Explaining Full Models] explainer={exp_type} ({len(full_seeds)} models x {len(selected_nodes)} nodes)")
         for seed in full_seeds:
-            top_map, d_map = explain_with_cached_subgraphs(
+            top_map, d_map = explain_resumable(
+                exp_cache('full', seed, exp_type),
                 full_models[seed], data_x_cpu, subgraphs, selected_nodes,
                 explainer_type=exp_type, explainer_epochs=args.explainer_epochs,
                 explainer_lr=explainer_lr, top_k=TOP_K,
@@ -641,10 +677,16 @@ def main() -> None:
                 num_layers=num_layers, dropout=dropout, seed=seed,
             ).to(device)
             opt = torch.optim.Adam(model.parameters(), lr=lr)
-            model = train_sampled(
-                model, data_dev, opt,
-                fanout=fanout, batch_size=sampled_batch_size, epochs=epochs,
-            )
+            ckpt_path = os.path.join(models_dir, f"sampled_{f_label}_seed_{seed}.pt")
+            if is_reddit and os.path.exists(ckpt_path):
+                print(f"  Resuming from {ckpt_path}")
+                model.load_state_dict(torch.load(ckpt_path, map_location=device))
+            else:
+                model = train_sampled(
+                    model, data_dev, opt,
+                    fanout=fanout, batch_size=sampled_batch_size, epochs=epochs,
+                )
+                torch.save(model.state_dict(), ckpt_path)
             _, acc, auc = evaluate_predictions(
                 model, data_dev, data_dev.test_mask,
                 num_neighbors=fanout, batch_size=sampled_batch_size,
@@ -664,7 +706,8 @@ def main() -> None:
             })
 
             for exp_type in explainers:
-                s_map, d_map = explain_with_cached_subgraphs(
+                s_map, d_map = explain_resumable(
+                    exp_cache(f_label, seed, exp_type),
                     model, data_x_cpu, subgraphs, selected_nodes,
                     explainer_type=exp_type, explainer_epochs=args.explainer_epochs,
                     explainer_lr=explainer_lr, top_k=TOP_K,

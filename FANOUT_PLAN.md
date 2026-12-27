@@ -50,3 +50,10 @@ The unit is the trained model, not the node.
 - Chameleon nodes come from all splits, because only 51 test nodes were
   eligible in the smoke test. Tolokers and reddit stay test-only.
 - Hypotheses, outcome, tests and pass criteria are unchanged.
+
+## AMENDMENT 2 (after chameleon and tolokers, before any reddit result)
+- Reddit full models now train on the exact, uncapped neighborhood instead of a
+  [500, 500] cap. The capped version needed about 17 days per model.
+  Same architecture, batch size (256), epochs and seeds.
+- Reddit can resume after an interruption.
+- Hypotheses, nodes, outcome, tests and pass criteria are unchanged.
