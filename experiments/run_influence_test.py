@@ -475,7 +475,7 @@ def run_unit_tests() -> None:
     """Built-in unit tests required by INFLUENCE_PLAN.md."""
     print("Running INFLUENCE_PLAN unit tests...")
     torch.manual_seed(0)
-    num_nodes = 12
+    num_nodes = 80
     x = torch.randn(num_nodes, 6)
     # Build a small directed graph with degree >= 5 for several nodes
     edges = []
@@ -533,6 +533,7 @@ def run_unit_tests() -> None:
         e_loc = torch.tensor([[id_to_loc[int(s)], id_to_loc[int(d)]] for s, d in zip(edge_index[0].tolist(), edge_index[1].tolist())], dtype=torch.long).t()
         subgraphs[v] = {'n_id': n_id, 'edge_index': e_loc}
     eligible_v = [v for v in top_map if len(set(in_adj[v]) - union_map[v]) >= MIN_REMAINING]
+    assert eligible_v, 'leak test has no eligible nodes'
     if eligible_v:
         tmap, _ = explain_remaining_top_k(
             model, x, subgraphs, eligible_v, union_map,
@@ -710,6 +711,9 @@ def main() -> None:
             subgraphs = cache_subgraphs(data.cpu(), selected_nodes, exp_fanout, sub_cache_path, seed=0)
     else:
         subgraphs = cache_subgraphs(data.cpu(), selected_nodes, exp_fanout, sub_cache_path, seed=0)
+
+    # data.cpu() above moves the data in place, so move it back
+    data_dev = data.to(device)
 
     # 6. Explain sweep full models on remaining neighbors (k=5)
     full_exps: Dict[str, Dict[int, Dict[int, List[int]]]] = {e: {} for e in explainers}

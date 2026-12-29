@@ -43,3 +43,12 @@ The unit is the trained model.
   3. influence scores matching a brute-force leave-one-out on a tiny graph.
 - Smoke test on `chameleon` with `10` nodes and `1` seed per arm, then discard it.
 - **STOP.** Report the number of eligible nodes per dataset and wait for approval.
+
+## AMENDMENT 1 (after the chameleon smoke test, before any full run)
+- Fixed a device bug that would stop tolokers and reddit after the first model.
+- The leak unit test had no eligible nodes, so it passed without checking
+  anything. It now uses a larger graph.
+- Reference-model agreement is reported within each node
+  (check_influence_agreement.py). The earlier pooled figure is inflated by
+  differences in degree between nodes.
+- Arms, nodes, scoring, tests and pass rule are unchanged.
