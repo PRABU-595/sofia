@@ -436,10 +436,10 @@ def run_unit_tests() -> None:
     """Unit tests for common_tests.py matching run_fanout_sweep.py exactly."""
     import math
     from types import SimpleNamespace
-    import experiments.common_tests as ct
     from experiments.run_fanout_sweep import explain_with_cached_subgraphs
     import experiments.run_fanout_sweep as rfs
 
+    global get_saliency_explainer
     print("Running common_tests.py unit tests...")
 
     # 1. raw_jaccard([], []) returns NaN
@@ -462,10 +462,10 @@ def run_unit_tests() -> None:
         def forward(self, x, edge_index):
             return x
 
-    orig_ct_get = ct.get_saliency_explainer
+    orig_ct_get = get_saliency_explainer
     orig_rfs_get = rfs.get_saliency_explainer
     try:
-        ct.get_saliency_explainer = lambda m: _TiedExplainer()
+        get_saliency_explainer = lambda m: _TiedExplainer()
         rfs.get_saliency_explainer = lambda m: _TiedExplainer()
         n_id = torch.arange(13, dtype=torch.long)
         edge_index = torch.tensor([list(range(1, 13)), [0] * 12], dtype=torch.long)
@@ -494,7 +494,7 @@ def run_unit_tests() -> None:
         assert raised, "Expected RuntimeError for d <= top_k when allow_small_degree=False"
         print("  [PASS] Degree <= top_k raises RuntimeError when allow_small_degree=False.")
     finally:
-        ct.get_saliency_explainer = orig_ct_get
+        get_saliency_explainer = orig_ct_get
         rfs.get_saliency_explainer = orig_rfs_get
 
     print("ALL COMMON_TESTS UNIT TESTS PASSED!")
