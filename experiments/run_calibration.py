@@ -97,6 +97,7 @@ def simulate_detection_limit(
     seed: int = 0,
 ) -> float:
     """Find smallest total linear rise (over levels 0..3, 5 models/level) reaching 80% power."""
+    n_perm = max(n_perm, int(np.ceil(10.0 / alpha)))
     rng = np.random.default_rng(seed)
     agg = np.repeat(np.array([0, 1, 2, 3], dtype=float), 5)
     sds = np.repeat(np.asarray(sd_per_level, dtype=float), 5)

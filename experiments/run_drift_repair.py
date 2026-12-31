@@ -188,11 +188,15 @@ def main() -> None:
 
                     acc, auc = eval_full_inference(model, data_dev, data_dev.test_mask, exact=exact, compute_auc=hp['compute_auc'])
                     for exp in expl_list:
+                        exp_model = GNNSampled(in_c, hp['hidden_dim'], out_c, num_layers=hp['num_layers'], dropout=hp['dropout'], seed=s).to(device)
+                        exp_model.load_state_dict(copy.deepcopy(model.state_dict()))
+                        exp_model.eval()
                         _, tk, _ = explain_cached(
                             os.path.join(cache_dir, f'exp_{fl}_{arm}_{s}_ep{target_ep}_{exp}.pt'),
-                            model, data_x_cpu, subgraphs, nodes, exp, args.explainer_epochs, hp['explainer_lr'],
+                            exp_model, data_x_cpu, subgraphs, nodes, exp, args.explainer_epochs, hp['explainer_lr'],
                             desc=f'B {fl} {arm} {s} ep{target_ep} ({exp})',
                         )
+                        del exp_model
                         fs = mean_pairwise_between(full_top[exp], [tk], nodes, deg_map_ref)
                         mean_gap = float(np.mean([within_ff[exp][v] - fs[v] for v in nodes]))
                         rows.append({
