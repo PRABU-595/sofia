@@ -212,7 +212,7 @@ def run_test_f(args, ds: str, expl_list: List[str], out_dir: str) -> None:
             _, tk, dm = explain_cached(
                 os.path.join(cache_dir, f'F1_A_{s}_{exp}.pt'),
                 m, data_x_cpu, f1_subgraphs, f1_nodes, exp, args.explainer_epochs, hp['explainer_lr'],
-                desc=f'F1 A-{s} ({exp})',
+                allow_small_degree=True, desc=f'F1 A-{s} ({exp})',
             )
             f1_a.append(tk)
             if f1_deg_ref is None:
@@ -224,7 +224,7 @@ def run_test_f(args, ds: str, expl_list: List[str], out_dir: str) -> None:
             _, tk, _ = explain_cached(
                 os.path.join(cache_dir, f'F1_B_{s}_{exp}.pt'),
                 m, data_x_cpu, f1_subgraphs, f1_nodes, exp, args.explainer_epochs, hp['explainer_lr'],
-                desc=f'F1 B-{s} ({exp})',
+                allow_small_degree=True, desc=f'F1 B-{s} ({exp})',
             )
             f1_b.append(tk)
             del m

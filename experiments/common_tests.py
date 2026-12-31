@@ -173,6 +173,7 @@ def explain_all_in_neighbors(
     explainer_seed_base: int = EXPLAINER_SEED_BASE,
     feature_noise_std: float = 0.0,
     noise_seed: int = 0,
+    allow_small_degree: bool = False,
     desc: str = "Explaining",
 ) -> Tuple[Dict[int, Dict[int, float]], Dict[int, List[int]], Dict[int, int]]:
     """
@@ -180,6 +181,10 @@ def explain_all_in_neighbors(
       - scores_map[v] = {u: best_edge_mask_score} for EVERY direct in-neighbor u of v (u != v)
       - top_k_map[v] = top-k direct in-neighbors (descending by score)
       - deg_map[v] = number of unique direct in-neighbors available in subgraph
+
+    Matches run_fanout_sweep.py exactly: sorts edge_mask on CPU with
+    torch.argsort(edge_mask, descending=True) and enforces d > top_k and
+    len(top_k_neighbors) == top_k unless allow_small_degree=True (Test F1 only).
     """
     model.eval()
     device = next(model.parameters()).device
@@ -208,26 +213,45 @@ def explain_all_in_neighbors(
         row_np, col_np = edge_index_cpu.numpy()
         n_id_np = n_id.numpy()
 
+        direct_in: Set[int] = set()
+        for r_loc, c_loc in zip(row_np, col_np):
+            if c_loc == 0 and r_loc != 0:
+                u = int(n_id_np[r_loc])
+                if u != v:
+                    direct_in.add(u)
+        d_avail = len(direct_in)
+        if not allow_small_degree and d_avail <= top_k:
+            raise RuntimeError(
+                f"Node {v} has only {d_avail} direct in-neighbors in cached subgraph; "
+                f"requires > {top_k} for chance-corrected agreement."
+            )
+
         x_sub = x_source[n_id].to(device)
         edge_index_sub = edge_index_cpu.to(device)
 
         set_seed(explainer_seed_base + v)
         explanation = explainer(x_sub, edge_index_sub, index=0)
-        edge_mask_np = explanation.edge_mask.detach().cpu().numpy()
+        edge_mask = explanation.edge_mask.detach().cpu()
 
-        # Keep max score per unique direct in-neighbor (matches descending argsort dedup)
+        # Exact match to run_fanout_sweep.py: torch.argsort(edge_mask, descending=True) on CPU
+        sorted_edges = torch.argsort(edge_mask, descending=True).numpy()
         nbr_scores: Dict[int, float] = {}
-        order = np.argsort(-edge_mask_np, kind='mergesort')
         top_nbrs: List[int] = []
-        for e_idx in order:
+        for e_idx in sorted_edges:
             r_loc = int(row_np[e_idx])
             c_loc = int(col_np[e_idx])
             if c_loc == 0 and r_loc != 0:
                 u = int(n_id_np[r_loc])
                 if u != v and u not in nbr_scores:
-                    nbr_scores[u] = float(edge_mask_np[e_idx])
+                    nbr_scores[u] = float(edge_mask[e_idx].item())
                     if len(top_nbrs) < top_k:
                         top_nbrs.append(u)
+
+        if not allow_small_degree and len(top_nbrs) != top_k:
+            raise RuntimeError(
+                f"Node {v} yielded {len(top_nbrs)} top neighbors instead of {top_k} "
+                f"(available direct in-neighbors={d_avail})."
+            )
 
         scores_map[v] = nbr_scores
         top_k_map[v] = top_nbrs
@@ -260,7 +284,9 @@ def chance_corrected_agreement(set_a: Sequence[int], set_b: Sequence[int], d: in
 def raw_jaccard(set_a: Sequence[int], set_b: Sequence[int]) -> float:
     sa, sb = set(set_a), set(set_b)
     union = len(sa | sb)
-    return float(len(sa & sb) / union) if union > 0 else 1.0
+    if union == 0:
+        return float('nan')
+    return float(len(sa & sb) / union)
 
 
 def mean_pairwise_within(
@@ -272,15 +298,22 @@ def mean_pairwise_within(
 ) -> Dict[int, float]:
     pairs = list(itertools.combinations(range(len(exps)), 2))
     out: Dict[int, float] = {}
+    empty_pairs = 0
     for v in node_ids:
         vals = []
         d = deg_map[v]
         for i, j in pairs:
             if use_raw_jaccard:
-                vals.append(raw_jaccard(exps[i][v], exps[j][v]))
+                jv = raw_jaccard(exps[i][v], exps[j][v])
+                if np.isnan(jv):
+                    empty_pairs += 1
+                else:
+                    vals.append(jv)
             else:
                 vals.append(chance_corrected_agreement(exps[i][v], exps[j][v], d=d, k=k))
-        out[v] = float(np.mean(vals))
+        out[v] = float(np.mean(vals)) if vals else float('nan')
+    if use_raw_jaccard and empty_pairs > 0:
+        print(f"  [WARN] mean_pairwise_within excluded {empty_pairs} empty-empty raw Jaccard pairs.")
     return out
 
 
@@ -293,16 +326,23 @@ def mean_pairwise_between(
     use_raw_jaccard: bool = False,
 ) -> Dict[int, float]:
     out: Dict[int, float] = {}
+    empty_pairs = 0
     for v in node_ids:
         vals = []
         d = deg_map[v]
         for ea in exps_a:
             for eb in exps_b:
                 if use_raw_jaccard:
-                    vals.append(raw_jaccard(ea[v], eb[v]))
+                    jv = raw_jaccard(ea[v], eb[v])
+                    if np.isnan(jv):
+                        empty_pairs += 1
+                    else:
+                        vals.append(jv)
                 else:
                     vals.append(chance_corrected_agreement(ea[v], eb[v], d=d, k=k))
-        out[v] = float(np.mean(vals))
+        out[v] = float(np.mean(vals)) if vals else float('nan')
+    if use_raw_jaccard and empty_pairs > 0:
+        print(f"  [WARN] mean_pairwise_between excluded {empty_pairs} empty-empty raw Jaccard pairs.")
     return out
 
 
@@ -390,3 +430,77 @@ def eval_full_inference(model, data, mask, exact=None, compute_auc: bool = False
     if compute_auc and logits.shape[-1] == 2 and len(np.unique(y_true)) == 2:
         auc = float(roc_auc_score(y_true, F.softmax(logits[mask], dim=-1)[:, 1].cpu().numpy()))
     return acc, auc
+
+
+def run_unit_tests() -> None:
+    """Unit tests for common_tests.py matching run_fanout_sweep.py exactly."""
+    import math
+    from types import SimpleNamespace
+    import experiments.common_tests as ct
+    from experiments.run_fanout_sweep import explain_with_cached_subgraphs
+    import experiments.run_fanout_sweep as rfs
+
+    print("Running common_tests.py unit tests...")
+
+    # 1. raw_jaccard([], []) returns NaN
+    assert math.isnan(raw_jaccard([], [])), "raw_jaccard([], []) must return NaN"
+    assert abs(raw_jaccard([1, 2], [2, 3]) - (1.0 / 3.0)) < 1e-12
+    print("  [PASS] raw_jaccard([], []) returns NaN.")
+
+    # 2. Tied scores match explain_with_cached_subgraphs (torch.argsort descending)
+    class _TiedExplainer:
+        def __call__(self, x, edge_index, index=0):
+            # Force deliberate ties across direct in-neighbors
+            m = torch.tensor([0.5, 0.5, 0.2, 0.5, 0.8, 0.8, 0.5, 0.5, 0.1, 0.5, 0.5, 0.5], dtype=torch.float32)
+            return SimpleNamespace(edge_mask=m)
+
+    class _DummyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, x, edge_index):
+            return x
+
+    orig_ct_get = ct.get_saliency_explainer
+    orig_rfs_get = rfs.get_saliency_explainer
+    try:
+        ct.get_saliency_explainer = lambda m: _TiedExplainer()
+        rfs.get_saliency_explainer = lambda m: _TiedExplainer()
+        n_id = torch.arange(13, dtype=torch.long)
+        edge_index = torch.tensor([list(range(1, 13)), [0] * 12], dtype=torch.long)
+        subgraphs = {0: {'n_id': n_id, 'edge_index': edge_index}}
+        x_cpu = torch.zeros(13, 2)
+        dummy = _DummyModel()
+
+        _, tk_common, d_common = explain_all_in_neighbors(
+            dummy, x_cpu, subgraphs, [0], 'saliency', top_k=10, allow_small_degree=False
+        )
+        tk_sweep, d_sweep = explain_with_cached_subgraphs(
+            dummy, x_cpu, subgraphs, [0], 'saliency', explainer_epochs=1, explainer_lr=0.01, top_k=10
+        )
+        assert tk_common[0] == tk_sweep[0], f"Tie ordering mismatch: common={tk_common[0]} vs sweep={tk_sweep[0]}"
+        assert d_common[0] == d_sweep[0] == 12
+        print("  [PASS] Tied-score ordering matches run_fanout_sweep.explain_with_cached_subgraphs identically.")
+
+        # 3. Degree <= 10 raises RuntimeError when allow_small_degree=False
+        small_sub = {0: {'n_id': torch.arange(6, dtype=torch.long),
+                         'edge_index': torch.tensor([[1, 2, 3, 4, 5], [0, 0, 0, 0, 0]], dtype=torch.long)}}
+        raised = False
+        try:
+            explain_all_in_neighbors(dummy, torch.zeros(6, 2), small_sub, [0], 'saliency', top_k=10, allow_small_degree=False)
+        except RuntimeError:
+            raised = True
+        assert raised, "Expected RuntimeError for d <= top_k when allow_small_degree=False"
+        print("  [PASS] Degree <= top_k raises RuntimeError when allow_small_degree=False.")
+    finally:
+        ct.get_saliency_explainer = orig_ct_get
+        rfs.get_saliency_explainer = orig_rfs_get
+
+    print("ALL COMMON_TESTS UNIT TESTS PASSED!")
+
+
+if __name__ == '__main__':
+    import sys
+    if '--run-unit-tests' in sys.argv:
+        run_unit_tests()
