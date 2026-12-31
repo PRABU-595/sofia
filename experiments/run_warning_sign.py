@@ -138,6 +138,10 @@ def main() -> None:
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--run-unit-tests', action='store_true')
     args = parser.parse_args()
+    if args.smoke_test and 'tests_smoke' not in args.output_root:
+        parser.error('smoke tests need --output-root outputs/tests_smoke/...')
+    if not args.smoke_test and 'tests_smoke' in args.output_root:
+        parser.error('full runs cannot use the tests_smoke folder')
 
     if args.run_unit_tests:
         run_unit_tests()

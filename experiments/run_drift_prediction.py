@@ -76,7 +76,11 @@ def main() -> None:
                 df_d = pd.read_csv(d_csv)
                 df_d = df_d[df_d['explainer'] == exp].sort_values('aggressiveness')
                 y_true = df_d['mean_gap'].values
-                h_test = h_sage if setting == 'D1_GAT' else np.array([1.0 - q for q in DROP_QS])
+                if setting == 'D1_GAT':
+                    gd = pd.read_csv(os.path.join(args.test_d_root, setting, f'{ds}_nodes.csv'))['unique_in_degree'].values
+                    h_test = np.array([hidden_share_fanout(gd, f[0]) for f in SWEEP_FANOUTS])
+                else:
+                    h_test = np.array([1.0 - q for q in DROP_QS])
                 y_pred = fit_and_predict_isotonic(h_sage, y_sage, h_test)
                 mae_iso = float(np.mean(np.abs(y_true - y_pred)))
                 mae_base = float(np.mean(np.abs(y_true - base_pred)))

@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
-from scipy.stats import spearmanr, wilcoxon
+from scipy.stats import rankdata, spearmanr, wilcoxon
 from tqdm import tqdm
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -26,6 +26,7 @@ from experiments.common_tests import (
     TOP_K,
     atomic_csv_save,
     atomic_torch_save,
+    bootstrap_gap_ci,
     build_unique_in_neighbors,
     chance_corrected_agreement,
     dataset_hparams,
@@ -88,45 +89,31 @@ def unique_3v3_splits(items: Sequence[int]) -> List[Tuple[Tuple[int, ...], Tuple
     return splits
 
 
-def simulate_detection_limit(
-    sd_per_level: np.ndarray,
-    alpha: float,
-    target_power: float = 0.80,
-    n_trials: int = 300,
-    n_perm: int = 500,
-    seed: int = 0,
-) -> float:
-    """Find smallest total linear rise (over levels 0..3, 5 models/level) reaching 80% power."""
-    n_perm = max(n_perm, int(np.ceil(10.0 / alpha)))
+def simulate_detection_limit(sd_per_level, alpha, target_power=0.80,
+                             n_trials=20000, n_null=200000, seed=0) -> float:
+    """Smallest total linear rise (levels 0..3, 5 models each) found with 80% power."""
     rng = np.random.default_rng(seed)
-    agg = np.repeat(np.array([0, 1, 2, 3], dtype=float), 5)
-    sds = np.repeat(np.asarray(sd_per_level, dtype=float), 5)
+    lvl = np.repeat(np.arange(4.0), 5)
+    x = rankdata(lvl)
+    x = (x - x.mean()) / x.std()
+    base = np.arange(20.0)
+    scale = 20 * base.std()
+    null = np.array([rng.permutation(base) @ x for _ in range(n_null)]) / scale
+    vals = np.unique(np.round(null, 10))
+    tail = np.array([(null >= v - 1e-9).mean() for v in vals])
+    crit = vals[np.argmax(tail < alpha)]
+    noise = rng.normal(size=(n_trials, 20)) * np.repeat(np.asarray(sd_per_level, float), 5)
 
-    def power_at(total_rise: float) -> float:
-        means = (total_rise / 3.0) * agg
-        passes = 0
-        for _ in range(n_trials):
-            y = means + rng.normal(0.0, sds)
-            rho_obs = float(spearmanr(agg, y).statistic)
-            ge = 0
-            for _ in range(n_perm):
-                if float(spearmanr(rng.permutation(agg), y).statistic) >= rho_obs - 1e-12:
-                    ge += 1
-            p = (ge + 1) / float(n_perm + 1)
-            if p < alpha:
-                passes += 1
-        return passes / float(n_trials)
+    def power_at(rise):
+        ranks = (noise + rise * lvl / 3.0).argsort(1).argsort(1)
+        return float(((ranks - 9.5) @ x / scale >= crit - 1e-9).mean())
 
-    # Bracket search
-    lo, hi = 0.0, max(0.05, float(np.mean(sd_per_level)) * 2.0)
-    while power_at(hi) < target_power and hi < 2.0:
-        hi *= 1.8
-    for _ in range(8):
+    lo, hi = 0.0, 0.05
+    while power_at(hi) < target_power:
+        hi *= 2
+    for _ in range(20):
         mid = 0.5 * (lo + hi)
-        if power_at(mid) >= target_power:
-            hi = mid
-        else:
-            lo = mid
+        lo, hi = (lo, mid) if power_at(mid) >= target_power else (mid, hi)
     return float(hi)
 
 
@@ -143,7 +130,7 @@ def run_test_f(args, ds: str, expl_list: List[str], out_dir: str) -> None:
     sweep_metrics = pd.read_csv(os.path.join(args.sweep_root, ds, 'models_metrics.csv'))
     grp_a_rows = sweep_metrics[sweep_metrics['model_type'] == 'full']
     print(f"\n[Test F:{ds}] Training setting check — Group A fanout={grp_a_rows['fanout'].unique().tolist()}, "
-          f"batch_size={hp['batch_size']}, epochs={hp['epochs']} (Group B used identical settings).")
+          f"batch_size={hp['batch_size']}, epochs={hp['epochs']} (Group B: same settings, confirmed by code review).")
 
     sweep_nodes = load_sweep_nodes(args.sweep_root, ds, max_nodes=args.max_nodes)
     subgraphs = load_or_cache_subgraphs(
@@ -196,8 +183,10 @@ def run_test_f(args, ds: str, expl_list: List[str], out_dir: str) -> None:
         within_a = mean_pairwise_within(exps_a, sweep_nodes, deg_map_ref)
         between_ab = mean_pairwise_between(exps_a, exps_b, sweep_nodes, deg_map_ref)
         gap_f0 = np.array([within_a[v] - between_ab[v] for v in sweep_nodes])
+        ci0 = bootstrap_gap_ci(exps_a, exps_b, sweep_nodes, deg_map_ref)
         f0_rows.append({
             'dataset': ds, 'explainer': exp, 'n_nodes': len(sweep_nodes),
+            'ci_lo': ci0[0], 'ci_hi': ci0[1],
             'mean_within_A': float(np.mean(list(within_a.values()))),
             'mean_between_AB': float(np.mean(list(between_ab.values()))),
             'mean_gap_F0': float(np.mean(gap_f0)),
@@ -294,8 +283,10 @@ def run_test_f(args, ds: str, expl_list: List[str], out_dir: str) -> None:
                 del m
             between_a_f3 = mean_pairwise_between(exps_a, f3_exps, sweep_nodes, deg_map_ref)
             gap_f3 = np.array([within_a[v] - between_a_f3[v] for v in sweep_nodes])
+            ci3 = bootstrap_gap_ci(exps_a, f3_exps, sweep_nodes, deg_map_ref)
             f3_rows.append({
                 'dataset': ds, 'explainer': exp, 'n_nodes': len(sweep_nodes),
+                'ci_lo': ci3[0], 'ci_hi': ci3[1],
                 'mean_gap_A_vs_F3': float(np.mean(gap_f3)),
                 'mean_F3_acc': float(np.mean(f3_accs)),
                 'mean_F3_roc_auc': float(np.nanmean(f3_aucs)) if ds == 'tolokers' else float('nan'),
@@ -348,7 +339,10 @@ def run_test_f(args, ds: str, expl_list: List[str], out_dir: str) -> None:
                 exps_f.append(tk)
                 del m
             true_fs = mean_pairwise_between(exps_a, exps_f, sweep_nodes, deg_map_ref)
-            ctrl25_fs = mean_pairwise_between(exps_25, exps_f, sweep_nodes, deg_map_ref)
+            # Skip same-seed pairs: they start from identical weights
+            per_seed = [mean_pairwise_between([e for i, e in enumerate(exps_25) if i != j], [ef], sweep_nodes, deg_map_ref)
+                        for j, ef in enumerate(exps_f)]
+            ctrl25_fs = {v: float(np.mean([p[v] for p in per_seed])) for v in sweep_nodes}
             true_gap = float(np.mean([within_a[v] - true_fs[v] for v in sweep_nodes]))
             ctrl25_gap = float(np.mean([within_25[v] - ctrl25_fs[v] for v in sweep_nodes]))
             f5_rows.append({
@@ -488,10 +482,8 @@ def run_test_g(args, ds: str, expl_list: List[str], out_dir: str) -> None:
         if os.path.exists(sum_csv):
             df_s = pd.read_csv(sum_csv).sort_values('aggressiveness')
             sds = df_s['sd_gap'].values
-            nt = 30 if args.smoke_test else 300
-            np_ = 100 if args.smoke_test else 500
-            d05 = simulate_detection_limit(sds, alpha=0.05, n_trials=nt, n_perm=np_, seed=0)
-            d056 = simulate_detection_limit(sds, alpha=0.05 / 6.0, n_trials=nt, n_perm=np_, seed=1)
+            d05 = simulate_detection_limit(sds, alpha=0.05, seed=0)
+            d056 = simulate_detection_limit(sds, alpha=0.05 / 6.0, seed=1)
             det_rows.append({
                 'dataset': ds, 'explainer': exp,
                 'sd_25': float(sds[0]), 'sd_10': float(sds[1]), 'sd_5': float(sds[2]), 'sd_2': float(sds[3]),
@@ -505,9 +497,9 @@ def run_test_g(args, ds: str, expl_list: List[str], out_dir: str) -> None:
     print(df_g.to_string(index=False))
     for exp in expl_list:
         sub = df_g[df_g['explainer'] == exp]
-        r_cc = float(spearmanr(sub['r'], sub['mae_cc']).statistic)
-        r_j = float(spearmanr(sub['r'], sub['mae_j']).statistic)
-        print(f"  [G {ds}/{exp}] Spearman(r, MAE): cc={r_cc:.3f}, raw_jaccard={r_j:.3f}")
+        up = {c: bool((np.diff(sub.sort_values('r')[c].values) > 0).all()) for c in ['mean_meas_gap_cc', 'mean_meas_gap_j']}
+        print(f"  [G {ds}/{exp}] measured gap rises with r: cc={up['mean_meas_gap_cc']}, raw_jaccard={up['mean_meas_gap_j']} "
+              "(the raw Jaccard expectation is approximate)")
 
     if det_rows:
         df_d = pd.DataFrame(det_rows)
@@ -558,6 +550,10 @@ def main() -> None:
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--run-unit-tests', action='store_true')
     args = parser.parse_args()
+    if args.smoke_test and 'tests_smoke' not in args.output_root:
+        parser.error('smoke tests need --output-root outputs/tests_smoke/...')
+    if not args.smoke_test and 'tests_smoke' in args.output_root:
+        parser.error('full runs cannot use the tests_smoke folder')
 
     if args.run_unit_tests:
         run_unit_tests()

@@ -26,6 +26,7 @@ from experiments.common_tests import (
     SWEEP_FULL_SEEDS,
     atomic_csv_save,
     atomic_torch_save,
+    bootstrap_ci_mean_diff,
     build_unique_in_neighbors,
     dataset_hparams,
     eval_full_inference,
@@ -50,9 +51,9 @@ class SkipGAT2Layer(torch.nn.Module):
     def __init__(self, in_c: int, hidden_c: int, out_c: int, dropout: float = 0.5, seed: int = 42):
         super().__init__()
         set_seed(seed)
-        self.gat1 = GATConv(in_c, hidden_c, heads=1, concat=False, add_self_loops=False, dropout=dropout)
+        self.gat1 = GATConv(in_c, hidden_c, heads=1, concat=False, add_self_loops=False)
         self.skip1 = torch.nn.Linear(in_c, hidden_c)
-        self.gat2 = GATConv(hidden_c, out_c, heads=1, concat=False, add_self_loops=False, dropout=dropout)
+        self.gat2 = GATConv(hidden_c, out_c, heads=1, concat=False, add_self_loops=False)
         self.skip2 = torch.nn.Linear(hidden_c, out_c)
         self.dropout = dropout
 
@@ -123,7 +124,7 @@ def run_setting(args, ds: str, setting: str, expl_list: List[str], out_dir: str)
     data_dev = data.to(device)
     majority_acc = float(torch.bincount(data.y[data.test_mask].cpu()).max().item() / int(data.test_mask.sum().item()))
 
-    cache_dir = os.path.join(out_dir, setting, 'cache')
+    cache_dir = os.path.join(out_dir, setting, 'cache', ds)
     os.makedirs(cache_dir, exist_ok=True)
     seeds = [PARTIAL_SEEDS[0]] if args.smoke_test else PARTIAL_SEEDS
 
@@ -172,6 +173,8 @@ def run_setting(args, ds: str, setting: str, expl_list: List[str], out_dir: str)
         subgraphs = load_or_cache_subgraphs(args.sweep_root, ds, data.cpu(), nodes, [-1, -1], os.path.join(cache_dir, 'subgraphs.pt'), seed=0)
         levels_spec = [(f'q{q:.2f}', lvl, q) for lvl, q in enumerate(DROP_QS)]
 
+    atomic_csv_save(pd.DataFrame({'node_id': nodes, 'unique_in_degree': [len(in_adj[v]) for v in nodes]}),
+                    os.path.join(out_dir, setting, f'{ds}_nodes.csv'))
     data_dev = data_dev.to(device)
     full_top = {e: [] for e in expl_list}
     within_ff = {}
@@ -239,7 +242,11 @@ def run_setting(args, ds: str, setting: str, expl_list: List[str], out_dir: str)
             rho, p = one_sided_spearman_perm(sub['aggressiveness'].values, sub['mean_gap'].values, n_perm=args.n_permutations, seed=42)
         else:
             rho, p = float('nan'), float('nan')
+        lo_v = sub[sub['aggressiveness'] == 0]['mean_gap'].values
+        hi_v = sub[sub['aggressiveness'] == 3]['mean_gap'].values
+        rise = bootstrap_ci_mean_diff(hi_v, lo_v) if len(hi_v) > 1 else (float('nan'),) * 3
         t_rows.append({
+            'rise': rise[0], 'rise_ci_lo': rise[1], 'rise_ci_hi': rise[2],
             'dataset': ds, 'setting': setting, 'explainer': exp, 'n_nodes': len(nodes),
             'n_models': len(sub), 'full_acc_mean': float(np.mean(full_accs)),
             'full_auc_mean': float(np.nanmean(full_aucs)) if ds == 'tolokers' else float('nan'),
@@ -262,6 +269,10 @@ def main() -> None:
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--run-unit-tests', action='store_true')
     args = parser.parse_args()
+    if args.smoke_test and 'tests_smoke' not in args.output_root:
+        parser.error('smoke tests need --output-root outputs/tests_smoke/...')
+    if not args.smoke_test and 'tests_smoke' in args.output_root:
+        parser.error('full runs cannot use the tests_smoke folder')
 
     if args.run_unit_tests:
         run_unit_tests()

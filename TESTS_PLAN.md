@@ -141,3 +141,22 @@ For Tests **A**, **B**, and **C**, **"SUPPORTED"** requires passing under **BOTH
   - **MIXED (1 dataset or single-explainer cells only):** Disagreement is an informative warning signal in some regimes, but should not be claimed as a general detector.
 - **Test D (Generality across GAT / Edge Dropping):**
   - Evaluated separately for **D1 (GAT)** and **D3 (Edge Dropping)** over 8 cells (Holm). A setting is supported if **at least 3 of its 4 cells** pass (uninformative full models count as not passed).
+
+
+## AMENDMENT 1 (after 10-node chameleon smoke tests, before any full run)
+The smoke tests printed results for 10 nodes. No change below was chosen
+because of those numbers.
+- Test A: fan-out labels are shuffled within each seed, not across all 20
+  models. Models sharing a seed share their starting weights.
+- Test B: crash fixed (models are copied before being explained), optimizer
+  state is saved for resuming, and Reddit is explained only at epochs 0 and 10.
+- Test D1: no attention dropout, because it hides neighbors at random even in
+  the full model.
+- Test D: separate cache folder per dataset (tolokers could load chameleon files).
+- Smoke tests and full runs can no longer share an output folder.
+- Test E: D1 uses the degrees of D1's own nodes.
+- Test F5: same-seed model pairs are skipped.
+- Tests F0, F3 and D: 95% intervals added, as the plan required.
+- Test G: faster, more precise detection-limit simulation.
+- Identical explanations are shared between tests to save time.
+- Hypotheses, pass rules, seeds and node rules are unchanged.

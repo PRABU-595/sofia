@@ -76,6 +76,7 @@ def perm_test_shift_noise_slopes(
     ss_matrix_20: np.ndarray,
     fs_vec_20: np.ndarray,
     agg_labels_20: np.ndarray,
+    seed_labels_20: np.ndarray,
     n_permutations: int = 10000,
     seed: int = 42,
 ):
@@ -87,7 +88,12 @@ def perm_test_shift_noise_slopes(
     rng = np.random.default_rng(seed)
     ge_s, ge_n = 0, 0
     for _ in range(n_permutations):
-        perm = rng.permutation(agg_labels_20)
+        # Shuffle fan-out labels within each seed. Models that share a seed share
+        # their starting weights, so they must never land in the same level.
+        perm = np.empty_like(agg_labels_20)
+        for g in np.unique(seed_labels_20):
+            i = np.flatnonzero(seed_labels_20 == g)
+            perm[i] = rng.permutation(agg_labels_20[i])
         sp, np_, _ = decompose_shift_noise(ff_mean, ss_matrix_20, fs_vec_20, perm)
         if float(np.polyfit(levels, sp, 1)[0]) >= slope_shift - 1e-12:
             ge_s += 1
@@ -125,7 +131,7 @@ def run_unit_tests() -> None:
             val = 0.55 - 0.05 * abs(agg[i] - agg[j]) + rng.normal(0, 0.01)
             ss_mat[i, j] = ss_mat[j, i] = val
     fs_vec = 0.55 - 0.08 * agg + rng.normal(0, 0.01, size=20)
-    s, n, g, sl_s, p_s, sl_n, p_n = perm_test_shift_noise_slopes(ff, ss_mat, fs_vec, agg, n_permutations=500, seed=0)
+    s, n, g, sl_s, p_s, sl_n, p_n = perm_test_shift_noise_slopes(ff, ss_mat, fs_vec, agg, np.tile(np.arange(5), 4), n_permutations=500, seed=0)
     assert np.allclose(s + n, g, atol=1e-10)
     assert sl_s > 0.05 and p_s < 0.01
     print("  [PASS] shift + noise == gap identity & permutation test detects shift.")
@@ -144,6 +150,10 @@ def main() -> None:
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--run-unit-tests', action='store_true')
     args = parser.parse_args()
+    if args.smoke_test and 'tests_smoke' not in args.output_root:
+        parser.error('smoke tests need --output-root outputs/tests_smoke/...')
+    if not args.smoke_test and 'tests_smoke' in args.output_root:
+        parser.error('full runs cannot use the tests_smoke folder')
 
     if args.run_unit_tests:
         run_unit_tests()
@@ -240,7 +250,7 @@ def main() -> None:
         agg_arr = np.asarray(agg_list, dtype=int)
         fs_arr = np.asarray(fs_vec, dtype=float)
         s_obs, n_obs, g_obs, sl_s, p_s, sl_n, p_n = perm_test_shift_noise_slopes(
-            ff_mean, ss_mat, fs_arr, agg_arr, n_permutations=args.n_permutations, seed=42,
+            ff_mean, ss_mat, fs_arr, agg_arr, np.asarray(seed_list), n_permutations=args.n_permutations, seed=42,
         )
         # Model-level bootstrap CI for shift slope (resample within each level)
         rng_b = np.random.default_rng(0)

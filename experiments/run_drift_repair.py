@@ -102,6 +102,10 @@ def main() -> None:
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--run-unit-tests', action='store_true')
     args = parser.parse_args()
+    if args.smoke_test and 'tests_smoke' not in args.output_root:
+        parser.error('smoke tests need --output-root outputs/tests_smoke/...')
+    if not args.smoke_test and 'tests_smoke' in args.output_root:
+        parser.error('full runs cannot use the tests_smoke folder')
 
     if args.run_unit_tests:
         run_unit_tests()
@@ -166,13 +170,18 @@ def main() -> None:
                 cur_ep = 0
                 total_time = 0.0
 
+                # Reddit skips the descriptive epoch 2 and 5 explanations
+                explain_at = [0, 10] if hp['is_reddit'] else CHECKPOINTS
                 for target_ep in CHECKPOINTS:
                     delta_ep = target_ep - cur_ep
                     if delta_ep > 0:
                         ckpt_ep = os.path.join(cache_dir, f'model_{fl}_{arm}_{s}_ep{target_ep}.pt')
                         t0 = time.time()
                         if os.path.exists(ckpt_ep):
-                            model.load_state_dict(torch.load(ckpt_ep, map_location=device, weights_only=True))
+                            saved = torch.load(ckpt_ep, map_location=device, weights_only=False)
+                            model.load_state_dict(saved['model'])
+                            opt.load_state_dict(saved['opt'])
+                            total_time += saved['sec']
                         else:
                             set_seed(arm_seed + cur_ep)
                             if arm == 'REPAIR':
@@ -182,10 +191,13 @@ def main() -> None:
                                     model = train_sampled(model, data_dev, opt, fanout=[-1, -1], batch_size=hp['batch_size'], epochs=delta_ep)
                             else:
                                 model = train_sampled(model, data_dev, opt, fanout=fo, batch_size=hp['batch_size'], epochs=delta_ep)
-                            atomic_torch_save(model.state_dict(), ckpt_ep)
-                        total_time += (time.time() - t0)
+                            sec = time.time() - t0
+                            total_time += sec
+                            atomic_torch_save({'model': model.state_dict(), 'opt': opt.state_dict(), 'sec': sec}, ckpt_ep)
                         cur_ep = target_ep
 
+                    if target_ep not in explain_at:
+                        continue
                     acc, auc = eval_full_inference(model, data_dev, data_dev.test_mask, exact=exact, compute_auc=hp['compute_auc'])
                     for exp in expl_list:
                         exp_model = GNNSampled(in_c, hp['hidden_dim'], out_c, num_layers=hp['num_layers'], dropout=hp['dropout'], seed=s).to(device)

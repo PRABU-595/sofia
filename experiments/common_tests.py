@@ -3,6 +3,8 @@
 Never overwrites outputs/fanout_sweep or outputs/influence_test.
 All saves are atomic (write to .tmp then os.replace).
 """
+import copy
+import hashlib
 import itertools
 import os
 import random
@@ -186,6 +188,8 @@ def explain_all_in_neighbors(
     torch.argsort(edge_mask, descending=True) and enforces d > top_k and
     len(top_k_neighbors) == top_k unless allow_small_degree=True (Test F1 only).
     """
+    # Explain a copy: PyG explainers leave state behind on the model
+    model = copy.deepcopy(model)
     model.eval()
     device = next(model.parameters()).device
     wrapped = LogSoftmaxWrapper(model)
@@ -267,10 +271,56 @@ def explain_cached(
 ):
     if cache_path and os.path.exists(cache_path):
         return torch.load(cache_path, map_location='cpu', weights_only=False)
-    out = explain_all_in_neighbors(*args, **kwargs)
+    shared = _shared_cache_path(cache_path, args, kwargs) if cache_path else None
+    if shared and os.path.exists(shared):
+        out = torch.load(shared, map_location='cpu', weights_only=False)
+    else:
+        out = explain_all_in_neighbors(*args, **kwargs)
+        if shared:
+            atomic_torch_save(out, shared)
     if cache_path:
         atomic_torch_save(out, cache_path)
     return out
+
+
+def _shared_cache_path(cache_path, args, kwargs):
+    """Same weights, nodes, subgraphs and settings give the same file, so tests
+    can share explanations. Smoke tests get their own folder."""
+    model, x_cpu, subgraphs, nodes, exp = args[:5]
+    h = hashlib.sha256()
+    h.update(type(model).__name__.encode())
+    for k, t in sorted(model.state_dict().items()):
+        h.update(k.encode())
+        h.update(t.detach().cpu().contiguous().numpy().tobytes())
+    h.update(repr((tuple(x_cpu.shape), [int(v) for v in nodes], exp, args[5:],
+                   sorted((k, v) for k, v in kwargs.items() if k != 'desc'))).encode())
+    for v in nodes:
+        h.update(subgraphs[int(v)]['n_id'].numpy().tobytes())
+        h.update(subgraphs[int(v)]['edge_index'].numpy().tobytes())
+    parts = os.path.normpath(cache_path).split(os.sep)
+    root = 'tests_smoke' if 'tests_smoke' in parts else 'tests' if 'tests' in parts else None
+    if root is None:
+        return None
+    base = os.sep.join(parts[:parts.index(root) + 1])
+    return os.path.join(base, '_shared_explanations', h.hexdigest()[:32] + '.pt')
+
+
+def bootstrap_gap_ci(exps_a, exps_b, node_ids, deg_map, n_boot=2000, seed=0, k=TOP_K):
+    """95% interval of (within-A - between-A-and-B), resampling trained models."""
+    def mean_a(p, q):
+        return float(np.mean([chance_corrected_agreement(p[v], q[v], deg_map[v], k) for v in node_ids]))
+    na, nb = len(exps_a), len(exps_b)
+    aa = np.array([[mean_a(p, q) if i != j else np.nan for j, q in enumerate(exps_a)] for i, p in enumerate(exps_a)])
+    ab = np.array([[mean_a(p, q) for q in exps_b] for p in exps_a])
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < n_boot:
+        i, j = rng.integers(0, na, na), rng.integers(0, nb, nb)
+        w = aa[np.ix_(i, i)]
+        if not np.all(np.isnan(w)):
+            out.append(np.nanmean(w) - ab[np.ix_(i, j)].mean())
+    lo, hi = np.percentile(out, [2.5, 97.5])
+    return float(lo), float(hi)
 
 
 def chance_corrected_agreement(set_a: Sequence[int], set_b: Sequence[int], d: int, k: int = TOP_K) -> float:
