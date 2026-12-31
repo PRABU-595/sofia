@@ -1,0 +1,392 @@
+"""Shared deterministic helpers for SOFIA Tests A-G.
+
+Never overwrites outputs/fanout_sweep or outputs/influence_test.
+All saves are atomic (write to .tmp then os.replace).
+"""
+import itertools
+import os
+import random
+from collections import defaultdict
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
+import yaml
+from sklearn.metrics import roc_auc_score
+from torch_geometric.loader import NeighborLoader
+from tqdm import tqdm
+
+from explainers.gnn_explainer import get_gnn_explainer
+from explainers.saliency_explainer import get_saliency_explainer
+
+DEFAULT_CONFIGS = {
+    'chameleon': 'configs/chameleon_aggressive.yaml',
+    'tolokers': 'configs/tolokers_aggressive.yaml',
+    'reddit': 'configs/reddit_aggressive.yaml',
+}
+SWEEP_FULL_SEEDS = [100, 101, 102]
+REF_FULL_SEEDS = [300, 301, 302]
+SWEEP_SAMPLED_SEEDS = [200, 201, 202, 203, 204]
+SWEEP_FANOUTS = [[25, 25], [10, 10], [5, 5], [2, 2]]
+AGGRESSIVENESS_MAP = {25: 0, 10: 1, 5: 2, 2: 3}
+TOP_K = 10
+EXPLAINER_SEED_BASE = 100000
+
+
+def set_seed(seed: int) -> None:
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def atomic_torch_save(obj, path: str) -> None:
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    tmp = path + '.tmp'
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def atomic_csv_save(df: pd.DataFrame, path: str) -> None:
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    tmp = path + '.tmp'
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+
+
+def deep_update(base: dict, override: dict) -> dict:
+    for k, v in override.items():
+        if isinstance(v, dict) and k in base and isinstance(base[k], dict):
+            deep_update(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def load_config(config_path: str) -> dict:
+    with open('configs/base.yaml', 'r') as f:
+        config = yaml.safe_load(f)
+    if config_path and os.path.exists(config_path):
+        with open(config_path, 'r') as f:
+            override = yaml.safe_load(f) or {}
+        config = deep_update(config, override)
+    return config
+
+
+def dataset_hparams(ds: str, config_path: Optional[str] = None) -> dict:
+    cfg = load_config(config_path or DEFAULT_CONFIGS[ds])
+    return {
+        'hidden_dim': int(cfg['model']['hidden_dim']),
+        'num_layers': int(cfg['model']['num_layers']),
+        'dropout': float(cfg['model']['dropout']),
+        'lr': float(cfg['model']['lr']),
+        'epochs': int(cfg['model']['epochs']),
+        'batch_size': 256 if ds == 'reddit' else int(cfg['sampling']['batch_size']),
+        'full_fanout': [500, 500] if ds == 'reddit' else [-1, -1],
+        'exp_fanout': [500, 500] if ds == 'reddit' else [-1, -1],
+        'explainer_lr': float(cfg['explainer'].get('lr', 0.01)),
+        'compute_auc': (ds == 'tolokers'),
+        'is_reddit': (ds == 'reddit'),
+    }
+
+
+def build_unique_in_neighbors(edge_index: torch.Tensor) -> Dict[int, List[int]]:
+    row, col = edge_index.cpu().numpy()
+    adj: Dict[int, Set[int]] = defaultdict(set)
+    for src, dst in zip(row, col):
+        s, d = int(src), int(dst)
+        if s != d:
+            adj[d].add(s)
+    return {v: sorted(nbrs) for v, nbrs in adj.items()}
+
+
+def load_sweep_nodes(sweep_root: str, ds: str, max_nodes: Optional[int] = None) -> List[int]:
+    nodes_csv = os.path.join(sweep_root, ds, 'selected_nodes.csv')
+    if not os.path.exists(nodes_csv):
+        raise FileNotFoundError(f"Sweep selected_nodes.csv missing: {nodes_csv}")
+    df = pd.read_csv(nodes_csv)
+    nodes = [int(x) for x in df['node_id'].tolist()]
+    if max_nodes is not None:
+        nodes = nodes[:max_nodes]
+    return nodes
+
+
+def load_or_cache_subgraphs(
+    sweep_root: str,
+    ds: str,
+    data_cpu,
+    node_ids: Sequence[int],
+    exp_fanout: List[int],
+    cache_path: str,
+    seed: int = 0,
+) -> Dict[int, Dict[str, torch.Tensor]]:
+    if os.path.exists(cache_path):
+        sub = torch.load(cache_path, map_location='cpu', weights_only=False)
+        if all(int(v) in sub for v in node_ids):
+            return sub
+    sweep_cache = os.path.join(sweep_root, ds, 'explanation_subgraphs.pt')
+    if os.path.exists(sweep_cache):
+        sub = torch.load(sweep_cache, map_location='cpu', weights_only=False)
+        if all(int(v) in sub for v in node_ids):
+            return {int(v): sub[int(v)] for v in node_ids}
+    set_seed(seed)
+    loader = NeighborLoader(
+        data_cpu,
+        num_neighbors=exp_fanout,
+        batch_size=1,
+        input_nodes=torch.tensor(list(node_ids), dtype=torch.long),
+        shuffle=False,
+        num_workers=0,
+    )
+    subgraphs = {}
+    for batch in tqdm(loader, desc=f"Caching subgraphs ({ds})", leave=False):
+        nid = int(batch.n_id[0].item())
+        subgraphs[nid] = {
+            'n_id': batch.n_id.cpu().contiguous(),
+            'edge_index': batch.edge_index.cpu().contiguous(),
+        }
+    atomic_torch_save(subgraphs, cache_path)
+    return subgraphs
+
+
+class LogSoftmaxWrapper(torch.nn.Module):
+    def __init__(self, base_model: torch.nn.Module):
+        super().__init__()
+        self.base_model = base_model
+
+    def forward(self, x: torch.Tensor, edge_index: torch.Tensor) -> torch.Tensor:
+        return torch.log_softmax(self.base_model(x, edge_index), dim=-1)
+
+
+def explain_all_in_neighbors(
+    model: torch.nn.Module,
+    data_x_cpu: torch.Tensor,
+    subgraphs: Dict[int, Dict[str, torch.Tensor]],
+    node_ids: Sequence[int],
+    explainer_type: str,
+    explainer_epochs: int = 100,
+    explainer_lr: float = 0.01,
+    top_k: int = TOP_K,
+    explainer_seed_base: int = EXPLAINER_SEED_BASE,
+    feature_noise_std: float = 0.0,
+    noise_seed: int = 0,
+    desc: str = "Explaining",
+) -> Tuple[Dict[int, Dict[int, float]], Dict[int, List[int]], Dict[int, int]]:
+    """
+    Explain using cached subgraphs and return:
+      - scores_map[v] = {u: best_edge_mask_score} for EVERY direct in-neighbor u of v (u != v)
+      - top_k_map[v] = top-k direct in-neighbors (descending by score)
+      - deg_map[v] = number of unique direct in-neighbors available in subgraph
+    """
+    model.eval()
+    device = next(model.parameters()).device
+    wrapped = LogSoftmaxWrapper(model)
+    if explainer_type == 'saliency':
+        explainer = get_saliency_explainer(wrapped)
+    elif explainer_type == 'gnnexplainer':
+        explainer = get_gnn_explainer(wrapped, epochs=explainer_epochs, lr=explainer_lr)
+    else:
+        raise ValueError(f"Unknown explainer: {explainer_type}")
+
+    x_source = data_x_cpu
+    if feature_noise_std > 0.0:
+        g = torch.Generator().manual_seed(noise_seed)
+        x_source = data_x_cpu + torch.randn(data_x_cpu.shape, generator=g, dtype=data_x_cpu.dtype) * feature_noise_std
+
+    scores_map: Dict[int, Dict[int, float]] = {}
+    top_k_map: Dict[int, List[int]] = {}
+    deg_map: Dict[int, int] = {}
+
+    for nid in tqdm(node_ids, desc=desc, leave=False):
+        v = int(nid)
+        sub = subgraphs[v]
+        n_id = sub['n_id']
+        edge_index_cpu = sub['edge_index']
+        row_np, col_np = edge_index_cpu.numpy()
+        n_id_np = n_id.numpy()
+
+        x_sub = x_source[n_id].to(device)
+        edge_index_sub = edge_index_cpu.to(device)
+
+        set_seed(explainer_seed_base + v)
+        explanation = explainer(x_sub, edge_index_sub, index=0)
+        edge_mask_np = explanation.edge_mask.detach().cpu().numpy()
+
+        # Keep max score per unique direct in-neighbor (matches descending argsort dedup)
+        nbr_scores: Dict[int, float] = {}
+        order = np.argsort(-edge_mask_np, kind='mergesort')
+        top_nbrs: List[int] = []
+        for e_idx in order:
+            r_loc = int(row_np[e_idx])
+            c_loc = int(col_np[e_idx])
+            if c_loc == 0 and r_loc != 0:
+                u = int(n_id_np[r_loc])
+                if u != v and u not in nbr_scores:
+                    nbr_scores[u] = float(edge_mask_np[e_idx])
+                    if len(top_nbrs) < top_k:
+                        top_nbrs.append(u)
+
+        scores_map[v] = nbr_scores
+        top_k_map[v] = top_nbrs
+        deg_map[v] = len(nbr_scores)
+
+    return scores_map, top_k_map, deg_map
+
+
+def explain_cached(
+    cache_path: Optional[str],
+    *args,
+    **kwargs,
+):
+    if cache_path and os.path.exists(cache_path):
+        return torch.load(cache_path, map_location='cpu', weights_only=False)
+    out = explain_all_in_neighbors(*args, **kwargs)
+    if cache_path:
+        atomic_torch_save(out, cache_path)
+    return out
+
+
+def chance_corrected_agreement(set_a: Sequence[int], set_b: Sequence[int], d: int, k: int = TOP_K) -> float:
+    if d <= k:
+        raise ValueError(f"Chance-corrected agreement undefined for d={d} <= k={k}")
+    o = len(set(set_a) & set(set_b))
+    base = k / float(d)
+    return float((o / float(k) - base) / (1.0 - base))
+
+
+def raw_jaccard(set_a: Sequence[int], set_b: Sequence[int]) -> float:
+    sa, sb = set(set_a), set(set_b)
+    union = len(sa | sb)
+    return float(len(sa & sb) / union) if union > 0 else 1.0
+
+
+def mean_pairwise_within(
+    exps: Sequence[Dict[int, List[int]]],
+    node_ids: Sequence[int],
+    deg_map: Dict[int, int],
+    k: int = TOP_K,
+    use_raw_jaccard: bool = False,
+) -> Dict[int, float]:
+    pairs = list(itertools.combinations(range(len(exps)), 2))
+    out: Dict[int, float] = {}
+    for v in node_ids:
+        vals = []
+        d = deg_map[v]
+        for i, j in pairs:
+            if use_raw_jaccard:
+                vals.append(raw_jaccard(exps[i][v], exps[j][v]))
+            else:
+                vals.append(chance_corrected_agreement(exps[i][v], exps[j][v], d=d, k=k))
+        out[v] = float(np.mean(vals))
+    return out
+
+
+def mean_pairwise_between(
+    exps_a: Sequence[Dict[int, List[int]]],
+    exps_b: Sequence[Dict[int, List[int]]],
+    node_ids: Sequence[int],
+    deg_map: Dict[int, int],
+    k: int = TOP_K,
+    use_raw_jaccard: bool = False,
+) -> Dict[int, float]:
+    out: Dict[int, float] = {}
+    for v in node_ids:
+        vals = []
+        d = deg_map[v]
+        for ea in exps_a:
+            for eb in exps_b:
+                if use_raw_jaccard:
+                    vals.append(raw_jaccard(ea[v], eb[v]))
+                else:
+                    vals.append(chance_corrected_agreement(ea[v], eb[v], d=d, k=k))
+        out[v] = float(np.mean(vals))
+    return out
+
+
+def holm_adjust(p_values: Sequence[float]) -> List[float]:
+    m = len(p_values)
+    indexed = sorted(enumerate(p_values), key=lambda kv: (np.isnan(kv[1]), kv[1]))
+    adjusted = [float('nan')] * m
+    running_max = 0.0
+    valid_count = sum(1 for _, p in indexed if not np.isnan(p))
+    rank = 0
+    for orig_idx, p in indexed:
+        if np.isnan(p):
+            adjusted[orig_idx] = float('nan')
+            continue
+        adj = min(1.0, (valid_count - rank) * p)
+        running_max = max(running_max, adj)
+        adjusted[orig_idx] = running_max
+        rank += 1
+    return adjusted
+
+
+def bootstrap_ci_mean_diff(
+    a: np.ndarray,
+    b: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 0,
+    paired: bool = False,
+) -> Tuple[float, float, float]:
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    rng = np.random.default_rng(seed)
+    point = float(np.mean(a) - np.mean(b))
+    boots = np.empty(n_boot, dtype=float)
+    if paired:
+        diff = a - b
+        n = len(diff)
+        for i in range(n_boot):
+            idx = rng.integers(0, n, size=n)
+            boots[i] = np.mean(diff[idx])
+    else:
+        na, nb = len(a), len(b)
+        for i in range(n_boot):
+            ia = rng.integers(0, na, size=na)
+            ib = rng.integers(0, nb, size=nb)
+            boots[i] = np.mean(a[ia]) - np.mean(b[ib])
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return point, float(lo), float(hi)
+
+
+def bootstrap_ci_slope(
+    x: np.ndarray,
+    y: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> Tuple[float, float, float]:
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n = len(x)
+    point = float(np.polyfit(x, y, 1)[0])
+    rng = np.random.default_rng(seed)
+    boots = np.empty(n_boot, dtype=float)
+    for i in range(n_boot):
+        idx = rng.integers(0, n, size=n)
+        if np.std(x[idx]) == 0:
+            boots[i] = float('nan')
+        else:
+            boots[i] = float(np.polyfit(x[idx], y[idx], 1)[0])
+    boots = boots[~np.isnan(boots)]
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return point, float(lo), float(hi)
+
+
+@torch.no_grad()
+def eval_full_inference(model, data, mask, exact=None, compute_auc: bool = False) -> Tuple[float, float]:
+    model.eval()
+    if exact is not None:
+        from models.exact_full import predict_exact_full
+        preds = predict_exact_full(model, exact)
+        return float((preds[mask] == data.y[mask]).float().mean().item()), float('nan')
+    logits = model(data.x, data.edge_index)
+    preds = logits.argmax(dim=-1)
+    y_true = data.y[mask].cpu().numpy()
+    acc = float((preds[mask].cpu().numpy() == y_true).mean())
+    auc = float('nan')
+    if compute_auc and logits.shape[-1] == 2 and len(np.unique(y_true)) == 2:
+        auc = float(roc_auc_score(y_true, F.softmax(logits[mask], dim=-1)[:, 1].cpu().numpy()))
+    return acc, auc
